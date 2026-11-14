@@ -673,7 +673,11 @@ class _HomeState extends State<Home> {
       } else if (section != 1 && technologyFilters[section].isNotEmpty) {
         parameters['technology'] = [technologyFilters[section]];
       }
-      final path = '/v1/feed?${Uri(queryParametersAll: parameters).query}';
+      final query = parameters.entries
+          .expand((entry) => entry.value.map((value) =>
+              '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(value)}'))
+          .join('&');
+      final path = '/v1/feed?$query';
       final data = await widget.api.cachedMap(
         path,
         'feed_${sectionIds[section]}_${parameters.toString()}',
