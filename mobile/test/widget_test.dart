@@ -57,11 +57,15 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Read source'), findsOneWidget);
+    expect(find.text('Read source ↗'), findsOneWidget);
     expect(find.byIcon(Icons.bookmark_outline), findsOneWidget);
     expect(find.byIcon(Icons.ios_share_outlined), findsOneWidget);
-    expect(find.text('Details'), findsOneWidget);
-    await tester.tap(find.text('Details'));
+    expect(find.text('Impact & actions'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Read source ↗')).dy,
+      lessThan(tester.getTopLeft(find.text('Impact & actions')).dy),
+    );
+    await tester.tap(find.text('Impact & actions'));
     await tester.pumpAndSettle();
     expect(find.text('Impact & next steps'), findsOneWidget);
     expect(find.text('Why it matters'), findsOneWidget);

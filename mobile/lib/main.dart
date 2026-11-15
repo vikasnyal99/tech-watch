@@ -1,10 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
+
+part 'brief_card.dart';
 
 const ink = Color(0xFF241813),
     muted = Color(0xFF6C6661),
@@ -13,7 +16,16 @@ const cream = Color(0xFFFCF9F4),
     line = Color(0xFFE7DED5),
     soft = Color(0xFFF7EFE7);
 
-void main() => runApp(
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: cream,
+    statusBarIconBrightness: Brightness.dark,
+    statusBarBrightness: Brightness.light,
+    systemNavigationBarColor: cream,
+    systemNavigationBarIconBrightness: Brightness.dark,
+  ));
+  runApp(
   MaterialApp(
     title: 'TechWatch',
     debugShowCheckedModeBanner: false,
@@ -43,7 +55,8 @@ void main() => runApp(
     ),
     home: const Boot(),
   ),
-);
+  );
+}
 
 class Boot extends StatefulWidget {
   const Boot({super.key});
@@ -199,6 +212,26 @@ IconData iconFor(String label) {
   return Icons.layers_outlined;
 }
 
+String briefingImageFor(Map<String, dynamic> item) {
+  final technology = item['technology']?.toString() ?? '';
+  final type = item['type']?.toString() ?? '';
+  if (technology == 'Python') return 'python-release.webp';
+  if (type == 'security') return 'security-v2.webp';
+  if (technology == 'OpenAI' || type == 'model') return 'ai-model-v2.webp';
+  if (technology == 'Kubernetes') return 'kubernetes-v2.webp';
+  return 'technology-update.webp';
+}
+
+Widget briefingImage(Map<String, dynamic> item) {
+  final filename = briefingImageFor(item);
+  return Image.asset(
+    'assets/images/$filename',
+    width: double.infinity,
+    height: double.infinity,
+    fit: BoxFit.cover,
+  );
+}
+
 Widget techMark(String label, {double size = 25}) {
   const brands = <String, String>{
     'python': 'python',
@@ -306,6 +339,7 @@ class _OnboardingState extends State<Onboarding> {
   int step = 0;
   String search = '';
   bool saving = false;
+  final expandedGroups = <String>{'Languages & runtimes', 'Platforms & cloud', 'AI providers & APIs'};
   late final roles = strings(widget.initial['roles']).toSet();
   late final topics = strings(widget.initial['topics']).toSet();
   late final follows = strings(widget.initial['follows']).toSet();
@@ -391,67 +425,58 @@ class _OnboardingState extends State<Onboarding> {
                     '${step + 1}/4',
                     style: const TextStyle(fontSize: 12, color: muted),
                   ),
+                  if (step > 0)
+                    TextButton(
+                      onPressed: finish,
+                      child: const Text('Skip', style: TextStyle(color: muted, fontSize: 12)),
+                    ),
                 ],
               ),
-              const SizedBox(height: 25),
-              Text(
-                [
-                  'Stay ahead in tech.',
-                  'What should we watch?',
-                  'Follow your stack.',
-                  'Choose your Alerts.',
-                ][step],
-                style: Theme.of(context).textTheme.headlineLarge,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                [
-                  'Software, AI, cloud and security updates—clearly explained for your work.',
-                  'Choose the areas relevant to your work.',
-                  'Select the technologies you use or evaluate.',
-                  'Keep alerts useful and focused.',
-                ][step],
-                style: const TextStyle(color: muted, fontSize: 15, height: 1.3),
-              ),
-              const SizedBox(height: 18),
               if (step == 0) ...[
-                Container(
-                  height: 105,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: soft,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+                SizedBox(
+                  height: 265,
                   child: Row(
                     children: [
                       const Expanded(
-                        child: Text(
-                          'Releases · Advisories\nBreaking changes · AI\nOne practical briefing at a time.',
-                          style: TextStyle(height: 1.55, fontSize: 13),
+                        flex: 5,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Stay ahead\nin tech.', style: TextStyle(fontFamily: 'serif', fontSize: 36, height: 1.06, color: ink)),
+                            SizedBox(height: 11),
+                            Text('Software, AI, cloud and security updates—clearly explained for your work.', style: TextStyle(fontSize: 13.5, color: muted, height: 1.45)),
+                          ],
                         ),
                       ),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.asset(
-                          'assets/images/onboarding-briefings.webp',
-                          width: 86,
-                          height: 83,
-                          fit: BoxFit.cover,
-                        ),
+                      Expanded(
+                        flex: 4,
+                        child: Image.asset('assets/images/onboarding-briefings.webp', height: 220, fit: BoxFit.contain),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
                 const Text(
                   'What best describes your work?',
-                  style: TextStyle(fontFamily: 'serif', fontSize: 21),
+                  style: TextStyle(fontFamily: 'serif', fontSize: 24),
                 ),
                 const Text(
                   'Choose more than one.',
-                  style: TextStyle(color: muted),
+                  style: TextStyle(color: muted, fontSize: 14),
                 ),
                 const SizedBox(height: 12),
+              ] else ...[
+                const SizedBox(height: 25),
+                Text(
+                  ['','What should we watch?','Follow your stack.','Choose your Alerts'][step],
+                  style: Theme.of(context).textTheme.headlineLarge,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  ['', 'Choose the areas relevant to your work.', 'Follow technologies you use or want to watch.', 'Keep alerts useful and focused.'][step],
+                  style: const TextStyle(color: muted, fontSize: 15, height: 1.3),
+                ),
+                const SizedBox(height: 18),
               ],
               if (step == 1 || step == 2)
                 Padding(
@@ -474,6 +499,8 @@ class _OnboardingState extends State<Onboarding> {
               Expanded(
                 child: step == 3
                     ? alerts()
+                    : step == 2
+                    ? stackChoices(choices)
                     : GridView.builder(
                         itemCount: choices.length,
                         gridDelegate:
@@ -531,27 +558,112 @@ class _OnboardingState extends State<Onboarding> {
     );
   }
 
+  Widget stackChoices(List<String> available) {
+    const groups = <String, List<String>>{
+      'Languages & runtimes': ['Python','TypeScript','PHP','Node.js','Go','Java','Rust','Ruby','.NET','Kotlin','Swift'],
+      'Platforms & cloud': ['Kubernetes','AWS','Google Cloud','Azure','Cloudflare','Akamai','HashiCorp','Terraform','Docker','Linux'],
+      'AI providers & APIs': ['OpenAI','Anthropic','AI models'],
+      'Frameworks & libraries': ['React','Django','FastAPI','Spring','Angular','Next.js','Vue','Laravel'],
+      'Databases & streaming': ['PostgreSQL','Redis','Elasticsearch','MySQL','MongoDB','Kafka'],
+      'Developer tools': ['GitHub'],
+      'Observability': ['Grafana'],
+    };
+    final sections = groups.entries
+        .map((entry) => MapEntry(entry.key, entry.value.where(available.contains).toList()))
+        .where((entry) => entry.value.isNotEmpty)
+        .toList();
+    return ListView(
+      children: [
+        for (final group in sections) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 9),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: line),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Column(
+              children: [
+                InkWell(
+                  onTap: () => setState(() => expandedGroups.contains(group.key)
+                      ? expandedGroups.remove(group.key)
+                      : expandedGroups.add(group.key)),
+                  child: Container(
+                    height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    alignment: Alignment.center,
+                    child: Row(children: [
+                      Expanded(child: Text(group.key, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                      Icon(search.isNotEmpty || expandedGroups.contains(group.key)
+                          ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_right, size: 19, color: ink),
+                    ]),
+                  ),
+                ),
+                if (search.isNotEmpty || expandedGroups.contains(group.key))
+                  for (final item in group.value)
+                    InkWell(
+                      onTap: () => toggle(follows, item),
+                      child: Container(
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFFF1ECE7)))),
+                        child: Row(children: [
+                          SizedBox(width: 27, height: 27, child: Center(child: techMark(item, size: 25))),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(item, style: const TextStyle(fontSize: 13, color: ink))),
+                          Container(
+                            width: 20,
+                            height: 20,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: follows.contains(item) ? clay : Colors.white,
+                              border: Border.all(color: follows.contains(item) ? clay : const Color(0xFFBFB6AF)),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: follows.contains(item) ? const Icon(Icons.check, color: Colors.white, size: 15) : null,
+                          ),
+                        ]),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ],
+        if (sections.isEmpty)
+          const Padding(padding: EdgeInsets.all(12), child: Text('No technologies match your search.', style: TextStyle(color: muted))),
+        Row(children: [
+          Expanded(child: Text('${follows.length} technologies selected', style: const TextStyle(color: muted, fontSize: 12))),
+          TextButton(onPressed: () => setState(follows.clear), child: const Text('Clear all', style: TextStyle(color: clay, fontSize: 12))),
+        ]),
+      ],
+    );
+  }
+
   Widget alerts() => ListView(
     children: [
       for (final item in const [
         (
+          'Security',
           'Security advisories',
-          'Vulnerabilities, updates and mitigations.',
+          'Vulnerabilities, security updates and important mitigations.',
           Icons.shield_outlined,
         ),
         (
+          'Breaking changes',
           'Breaking changes & deprecations',
           'Changes that may affect your work.',
           Icons.warning_amber_outlined,
         ),
         (
           'Major releases',
-          'Stable releases from projects you follow.',
+          'Major releases',
+          'Notable releases from projects and platforms.',
           Icons.inventory_2_outlined,
         ),
         (
+          'AI model / API updates',
           'AI model & API updates',
-          'Models, APIs and developer tooling.',
+          'New models, APIs and developer tooling.',
           Icons.psychology_outlined,
         ),
       ])
@@ -567,18 +679,18 @@ class _OnboardingState extends State<Onboarding> {
             ),
             child: Row(
               children: [
-                Icon(item.$3, color: clay),
+                Icon(item.$4, color: ink),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        item.$1,
+                        item.$2,
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                       Text(
-                        item.$2,
+                        item.$3,
                         style: const TextStyle(fontSize: 12, color: muted),
                       ),
                     ],
@@ -603,6 +715,12 @@ class _OnboardingState extends State<Onboarding> {
         leading: Icon(Icons.radio_button_checked, color: clay),
         title: Text('In-app only'),
         subtitle: Text('See updates in your TechWatch feed.'),
+      ),
+      const ListTile(
+        enabled: false,
+        leading: Icon(Icons.radio_button_unchecked),
+        title: Text('Push alerts'),
+        subtitle: Text('Get notified on this device.'),
       ),
       const Padding(
         padding: EdgeInsets.all(10),
@@ -821,54 +939,105 @@ class _HomeState extends State<Home> {
             tabs(),
             controls(),
             Expanded(child: feedBody()),
-          ] else if (destination == 1)
-            Expanded(child: explore())
-          else if (destination == 2)
-            Expanded(child: healthScreen())
-          else
-            Expanded(child: savedScreen()),
+          ] else ...[
+            header(),
+            if (destination == 1)
+              Expanded(child: explore())
+            else if (destination == 2)
+              Expanded(child: healthScreen())
+            else
+              Expanded(child: savedScreen()),
+          ],
         ],
       ),
     ),
-    bottomNavigationBar: NavigationBar(
-      height: 65,
-      selectedIndex: destination,
-      onDestinationSelected: goDestination,
-      backgroundColor: cream,
-      indicatorColor: soft,
-      destinations: [
-        NavigationDestination(
-          icon: Icon(Icons.article_outlined),
-          selectedIcon: Icon(Icons.article, color: clay),
-          label: 'Briefs',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.explore_outlined),
-          selectedIcon: Icon(Icons.explore, color: clay),
-          label: 'Explore',
-        ),
-        NavigationDestination(
-          icon: Badge(
-            isLabelVisible: (health?['active_count'] as int? ?? 0) > 0,
-            label: Text('${health?['active_count'] ?? 0}'),
-            child: const Icon(Icons.monitor_heart_outlined),
-          ),
-          selectedIcon: const Icon(Icons.monitor_heart, color: clay),
-          label: 'Health',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.bookmark_outline),
-          selectedIcon: Icon(Icons.bookmark, color: clay),
-          label: 'Saved',
-        ),
-      ],
-    ),
+    bottomNavigationBar: bottomNav(),
   );
-  Widget header() => Padding(
-    padding: const EdgeInsets.fromLTRB(18, 5, 14, 1),
+  Widget bottomNav() {
+    const labels = ['Briefs', 'Explore', 'Health', 'Saved'];
+    const icons = [
+      Icons.article_outlined,
+      Icons.explore_outlined,
+      Icons.monitor_heart_outlined,
+      Icons.bookmark_outline,
+    ];
+    final issueCount = health?['active_count'] as int? ?? 0;
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xFFFFFDFB),
+        border: Border(top: BorderSide(color: line)),
+        boxShadow: [BoxShadow(color: Color(0x0C38220D), blurRadius: 12)],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 62,
+          child: Row(
+            children: List.generate(4, (i) {
+              final selected = destination == i;
+              final color = selected ? clay : muted;
+              return Expanded(
+                child: InkWell(
+                  onTap: () => goDestination(i),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(icons[i], size: 22, color: color),
+                          if (i == 2 && issueCount > 0)
+                            Positioned(
+                              top: -7,
+                              right: -9,
+                              child: Container(
+                                constraints: const BoxConstraints(minWidth: 16),
+                                height: 16,
+                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: clay,
+                                  borderRadius: BorderRadius.circular(9),
+                                  border: Border.all(color: Colors.white),
+                                ),
+                                child: Text(
+                                  issueCount > 9 ? '9+' : '$issueCount',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        labels[i],
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 11,
+                          fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+  Widget header() => Container(
+    height: 74,
+    padding: const EdgeInsets.symmetric(horizontal: 17),
     child: Row(
       children: [
-        const Brand(),
+        const Brand(width: 145),
         const Spacer(),
         IconButton(
           tooltip: 'Search',
@@ -944,28 +1113,72 @@ class _HomeState extends State<Home> {
     final label = section == 1 && stackView.length > 2
         ? '${stackView.length} technologies'
         : fullLabel;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 5),
+    final width = MediaQuery.sizeOf(context).width - 24;
+    final filterWidth = (width * (width < 340 ? .33 : .36)).clamp(94.0, 140.0);
+    final modeWidth = (width * .36).clamp(108.0, 140.0);
+    Widget modeButton(bool value, IconData icon, String text) {
+      final selected = listMode == value;
+      return Expanded(
+        child: InkWell(
+          onTap: () => setState(() => listMode = value),
+          borderRadius: BorderRadius.circular(7),
+          child: Container(
+            height: 33,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? Colors.white : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+              border: selected ? Border.all(color: const Color(0xFFECD7C8)) : null,
+              boxShadow: selected
+                  ? const [BoxShadow(color: Color(0x15573723), blurRadius: 5)]
+                  : null,
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 16, color: selected ? clay : muted),
+                  const SizedBox(width: 4),
+                  Text(
+                    text,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected ? clay : muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return Container(
+      height: 57,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
-          Expanded(
+          SizedBox(
+            width: filterWidth,
+            height: 37,
             child: Tooltip(
               message: fullLabel,
-              child: Container(
-                height: 44,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  border: Border.all(color: line),
-                  borderRadius: BorderRadius.circular(11),
+              child: Material(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  side: const BorderSide(color: line),
+                  borderRadius: BorderRadius.circular(10),
                 ),
                 child: Row(
                   children: [
                     Expanded(
                       child: InkWell(
                         onTap: filterView,
-                        borderRadius: BorderRadius.circular(11),
+                        borderRadius: BorderRadius.circular(10),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 7),
                           child: Row(
                             children: [
                               Expanded(
@@ -976,13 +1189,12 @@ class _HomeState extends State<Home> {
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(
                                     color: ink,
-                                    fontWeight: FontWeight.w700,
                                     fontSize: 12,
-                                    height: 1.08,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
-                              const Icon(Icons.keyboard_arrow_down, size: 14, color: clay),
+                              const Icon(Icons.keyboard_arrow_down, size: 15, color: clay),
                             ],
                           ),
                         ),
@@ -991,8 +1203,8 @@ class _HomeState extends State<Home> {
                     if (active)
                       IconButton(
                         tooltip: 'Clear temporary filter',
-                        icon: const Icon(Icons.close, size: 16, color: clay),
-                        constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                        icon: const Icon(Icons.close, size: 15, color: clay),
+                        constraints: const BoxConstraints(minWidth: 25, minHeight: 25),
                         padding: EdgeInsets.zero,
                         onPressed: () {
                           setState(() {
@@ -1008,43 +1220,59 @@ class _HomeState extends State<Home> {
               ),
             ),
           ),
-          const SizedBox(width: 4),
-          SizedBox(
-            width: 70,
+          const SizedBox(width: 5),
+          Expanded(
             child: !listMode && items.isNotEmpty
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
+                ? Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text('${focus + 1} of ${items.length}',
-                          style: const TextStyle(fontSize: 11, color: ink, fontWeight: FontWeight.w700)),
-                      const Text('Swipe up', style: TextStyle(fontSize: 9, color: muted)),
+                      IconButton(
+                        tooltip: 'Previous briefing',
+                        onPressed: focus > 0 ? () => pagerKey.currentState?.step(-1) : null,
+                        icon: const Icon(Icons.arrow_upward, size: 17),
+                        color: clay,
+                        constraints: const BoxConstraints(minWidth: 19, minHeight: 28),
+                        padding: EdgeInsets.zero,
+                      ),
+                      Flexible(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${focus + 1} of ${items.length}',
+                              maxLines: 1,
+                              style: const TextStyle(fontSize: 11, color: ink, fontWeight: FontWeight.w700),
+                            ),
+                            const Text('Swipe up', maxLines: 1, style: TextStyle(fontSize: 9, color: muted)),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Next briefing',
+                        onPressed: focus < items.length - 1 ? () => pagerKey.currentState?.step(1) : null,
+                        icon: const Icon(Icons.arrow_downward, size: 17),
+                        color: clay,
+                        constraints: const BoxConstraints(minWidth: 19, minHeight: 28),
+                        padding: EdgeInsets.zero,
+                      ),
                     ],
                   )
                 : const SizedBox.shrink(),
           ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, icon: Icon(Icons.grid_view, size: 16)),
-                    ButtonSegment(value: true, icon: Icon(Icons.view_list, size: 17)),
-                  ],
-                  selected: {listMode},
-                  showSelectedIcon: false,
-                  style: ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    padding: WidgetStateProperty.all(
-                      const EdgeInsets.symmetric(horizontal: 5),
-                    ),
-                  ),
-                  onSelectionChanged: (value) => setState(() => listMode = value.first),
-                ),
-              ),
+          const SizedBox(width: 5),
+          Container(
+            width: modeWidth,
+            height: 39,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF6F2ED),
+              border: Border.all(color: const Color(0xFFEEE5DE)),
+              borderRadius: BorderRadius.circular(9),
             ),
+            child: Row(children: [
+              modeButton(false, Icons.grid_view_outlined, 'Cards'),
+              modeButton(true, Icons.format_list_bulleted, 'List'),
+            ]),
           ),
         ],
       ),
@@ -1090,6 +1318,8 @@ class _HomeState extends State<Home> {
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
         child: BriefCard(
           item: items[i],
+          isStack: section == 1,
+          isFollowed: strings(widget.prefs['follows']).contains(items[i]['technology']),
           saved: saved.any((s) => s['id'] == items[i]['id']),
           onSave: () => bookmark(items[i]),
           onShare: () => shareBrief(items[i]),
@@ -1255,15 +1485,12 @@ class _HomeState extends State<Home> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 62,
-            height: 62,
-            decoration: BoxDecoration(
-              color: soft,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Center(
-              child: techMark(item['technology']?.toString() ?? '', size: 34),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(9),
+            child: SizedBox(
+              width: 78,
+              height: 86,
+              child: briefingImage(item),
             ),
           ),
           const SizedBox(width: 12),
@@ -1318,27 +1545,7 @@ class _HomeState extends State<Home> {
   Widget explore() => ListView(
     padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
     children: [
-      Row(
-        children: [
-          const Brand(),
-          const Spacer(),
-          IconButton(
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => Settings(
-                  api: widget.api,
-                  prefs: widget.prefs,
-                  catalog: widget.catalog,
-                  onReset: widget.onReset,
-                ),
-              ),
-            ).then((_) => refresh()),
-            icon: const Icon(Icons.account_circle_outlined),
-          ),
-        ],
-      ),
-      const SizedBox(height: 20),
+      const SizedBox(height: 14),
       const Text(
         'Follow your curiosity.',
         style: TextStyle(fontFamily: 'serif', fontSize: 28),
@@ -1388,58 +1595,94 @@ class _HomeState extends State<Home> {
             ),
           ),
       ] else ...[
-        const Text(
-          'Topics',
-          style: TextStyle(fontFamily: 'serif', fontSize: 22),
-        ),
-        const SizedBox(height: 10),
         GridView.count(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           crossAxisCount: 2,
-          childAspectRatio: 2.4,
-          mainAxisSpacing: 8,
-          crossAxisSpacing: 8,
-          children: strings(widget.catalog['topics'])
-              .map(
-                (item) => InkWell(
+          childAspectRatio: 1.62,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+          children: const [
+            ['AI', 'Tools, models and real-world use'],
+            ['Cloud', 'Infrastructure, platforms and scale'],
+            ['Security', 'Threats, defense and trust'],
+            ['Developer tools', 'Build, ship and improve workflows'],
+            ['Data', 'Databases and pipelines'],
+            ['Reliability', 'Observability and operations'],
+          ].map((topic) {
+                final item = topic[0];
+                return InkWell(
                   onTap: () {
-                    setState(() {
-                      destination = 0;
-                      section = 0;
-                      topicFilters[0] = item;
-                      technologyFilters[0] = '';
-                    });
-                    refresh();
+                    searchController.text = item;
+                    search(item);
                   },
                   child: Container(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.white,
-                      border: Border.all(color: line),
-                      borderRadius: BorderRadius.circular(10),
+                      color: const Color(0xFFFFFDFA),
+                      border: Border.all(color: const Color(0xFFEDDCD1)),
+                      borderRadius: BorderRadius.circular(9),
                     ),
                     child: Row(
                       children: [
-                        Icon(iconFor(item), color: clay, size: 23),
+                        Icon(iconFor(item), color: clay, size: 27),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(
-                            item,
-                            maxLines: 2,
-                            style: const TextStyle(fontSize: 12),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item, maxLines: 2, style: const TextStyle(fontFamily: 'serif', fontSize: 15, fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 3),
+                              Text(topic[1], maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: muted, height: 1.2)),
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
-              )
-              .toList(),
+                );
+              }).toList(),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            const Expanded(child: Text('Your Stack', style: TextStyle(fontFamily: 'serif', fontSize: 24))),
+            TextButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => Settings(
+                  api: widget.api,
+                  prefs: widget.prefs,
+                  catalog: widget.catalog,
+                  onReset: widget.onReset,
+                )),
+              ).then((_) => refresh()),
+              child: const Text('Manage in Settings', style: TextStyle(color: clay, fontSize: 12)),
+            ),
+          ],
+        ),
+        Text('${strings(widget.prefs['follows']).length} technologies followed', style: const TextStyle(fontSize: 12, color: muted)),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          children: strings(widget.prefs['follows']).map((item) => Chip(
+            label: Text(item, style: const TextStyle(fontSize: 12, color: clay)),
+            backgroundColor: const Color(0xFFFFF7F2),
+            side: const BorderSide(color: line),
+          )).toList(),
         ),
       ],
     ],
   );
+  String healthTime(dynamic value) {
+    final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    if (date == null) return 'Never';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(date.day)}/${two(date.month)}/${date.year}, ${two(date.hour)}:${two(date.minute)}';
+  }
+
   Widget healthScreen() {
     final incidents = records(health?['incidents']);
     final providers = records(health?['providers']);
@@ -1448,52 +1691,99 @@ class _HomeState extends State<Home> {
     return RefreshIndicator(
       onRefresh: loadHealth,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 20, 18, 90),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 30),
         children: [
           const Text('OFFICIAL SERVICE STATUS', style: TextStyle(color: clay, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 2)),
-          const SizedBox(height: 7),
-          const Text('Service health', style: TextStyle(fontFamily: 'serif', fontSize: 32, color: ink)),
-          const SizedBox(height: 7),
-          const Text('Incidents reported by monitored providers. Check the official status page before acting.', style: TextStyle(color: muted, fontSize: 13)),
-          const SizedBox(height: 17),
+          const SizedBox(height: 5),
+          const Text('Service health', style: TextStyle(fontFamily: 'serif', fontSize: 34, color: ink, height: 1.08)),
+          const SizedBox(height: 8),
+          const Text('Incidents reported by the providers we monitor. Check the official status page before acting.', style: TextStyle(color: muted, fontSize: 13, height: 1.4)),
+          const SizedBox(height: 18),
           if (healthError != null) Text(healthError!, style: const TextStyle(color: clay)),
-          Card(
-            color: incidents.isNotEmpty ? const Color(0xFFFFF2EB) : soft,
-            child: ListTile(
-              leading: const Icon(Icons.monitor_heart_outlined, color: clay),
-              title: Text(offline ? 'Live status unavailable offline' : incidents.isNotEmpty ? '${incidents.length} active ${incidents.length == 1 ? 'issue' : 'issues'} reported' : complete ? 'No active issues reported' : 'Status coverage incomplete', style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: const Text('From monitored official provider pages.'),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: incidents.isNotEmpty ? const Color(0xFFFFF2EB) : const Color(0xFFF2F8F2),
+              border: Border.all(color: incidents.isNotEmpty ? const Color(0xFFE9BBAA) : const Color(0xFFD2E8D8)),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.monitor_heart_outlined, size: 29, color: clay),
+                const SizedBox(width: 12),
+                Expanded(child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(offline ? 'Live status unavailable offline' : incidents.isNotEmpty ? '${incidents.length} active ${incidents.length == 1 ? 'issue' : 'issues'} reported' : complete ? 'No active issues reported' : 'Status coverage incomplete', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 3),
+                    const Text('From monitored official provider pages.', style: TextStyle(color: muted, fontSize: 12)),
+                  ],
+                )),
+              ],
             ),
           ),
           if (health != null && !offline) ...[
-            const SizedBox(height: 16),
-            if (incidents.isNotEmpty) const Text('Active issues', style: TextStyle(fontFamily: 'serif', fontSize: 22)),
-            ...incidents.map((incident) => Card(
-              margin: const EdgeInsets.only(top: 9),
-              child: Padding(
-                padding: const EdgeInsets.all(13),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${incident['provider']} · ${incident['status']}', style: const TextStyle(color: clay, fontSize: 12, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
-                  Text('${incident['title']}', style: const TextStyle(fontFamily: 'serif', fontSize: 19)),
-                  if ('${incident['summary'] ?? ''}'.isNotEmpty) ...[const SizedBox(height: 6), Text('${incident['summary']}', style: const TextStyle(fontSize: 13))],
-                  TextButton(onPressed: () => openSource({'source_url': incident['url']}), child: const Text('View official status ↗')),
-                ]),
+            const SizedBox(height: 8),
+            Text('Checked ${healthTime(health?['checked_at'])} · refreshes about every 3 minutes', style: const TextStyle(fontSize: 11, color: muted)),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton(onPressed: loadHealth, style: OutlinedButton.styleFrom(foregroundColor: clay, side: const BorderSide(color: line)), child: const Text('Refresh', style: TextStyle(fontSize: 12))),
+            ),
+            if (incidents.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              const Text('Active issues', style: TextStyle(fontFamily: 'serif', fontSize: 22)),
+              const SizedBox(height: 10),
+            ],
+            ...incidents.map((incident) => Container(
+              margin: const EdgeInsets.only(bottom: 9),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: line),
+                borderRadius: BorderRadius.circular(13),
               ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text('${incident['provider']}', style: const TextStyle(color: clay, fontSize: 11, fontWeight: FontWeight.w700))),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(color: const Color(0xFFFAE6E1), borderRadius: BorderRadius.circular(12)),
+                    child: Text('${incident['status']}', style: const TextStyle(color: Color(0xFFA42E1B), fontSize: 10, fontWeight: FontWeight.w700)),
+                  ),
+                ]),
+                const SizedBox(height: 8),
+                Text('${incident['title']}', style: const TextStyle(fontFamily: 'serif', fontSize: 19, height: 1.12)),
+                if ('${incident['summary'] ?? ''}'.isNotEmpty) ...[
+                  const SizedBox(height: 7),
+                  Text('${incident['summary']}', style: const TextStyle(fontSize: 12, color: Color(0xFF534A45), height: 1.4)),
+                ],
+                const SizedBox(height: 9),
+                const Divider(height: 1, color: Color(0xFFF0E9E2)),
+                const SizedBox(height: 9),
+                Text('Updated ${healthTime(incident['updated_at'])} · ${incident['impact']} impact', style: const TextStyle(fontSize: 11, color: muted)),
+                const SizedBox(height: 10),
+                InkWell(
+                  onTap: () => openSource({'source_url': incident['url']}),
+                  child: const Text('View official status ↗', style: TextStyle(color: clay, fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
+              ]),
             )),
-            const SizedBox(height: 22),
-            const Text('Monitored providers', style: TextStyle(fontFamily: 'serif', fontSize: 22)),
-            ...providers.map((provider) => Card(
-              margin: const EdgeInsets.only(top: 8),
+            const SizedBox(height: 13),
+            Text('Monitored providers (${providers.length})', style: const TextStyle(fontFamily: 'serif', fontSize: 22)),
+            const SizedBox(height: 10),
+            ...providers.map((provider) => Container(
+              margin: const EdgeInsets.only(bottom: 9),
+              decoration: BoxDecoration(color: Colors.white, border: Border.all(color: line), borderRadius: BorderRadius.circular(13)),
               child: ListTile(
-                title: Text('${provider['name']}'),
-                subtitle: Text(provider['available'] == true ? '${provider['description']}' : 'Status temporarily unavailable'),
-                trailing: Icon(provider['indicator'] == 'none' ? Icons.check_circle_outline : Icons.error_outline, color: provider['indicator'] == 'none' ? Colors.green.shade700 : clay),
+                title: Text('${provider['name']}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                subtitle: Text('${provider['description']}', style: const TextStyle(fontSize: 11, color: muted)),
+                trailing: Text(provider['available'] != true ? 'Unavailable' : provider['indicator'] == 'none' ? 'Operational' : 'Affected',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: provider['indicator'] == 'none' ? const Color(0xFF276344) : clay)),
                 onTap: () => openSource({'source_url': provider['url']}),
               ),
             )),
-            const SizedBox(height: 16),
-            const Text('Public provider status may not reflect your account or region. This is separate from TechWatch source-fetch health.', style: TextStyle(fontSize: 11, color: muted)),
+            const SizedBox(height: 8),
+            const Text('Provider status is public and may not reflect your account, region, or individual request. This screen is separate from TechWatch source-fetch health.', style: TextStyle(fontSize: 11, color: muted, height: 1.4)),
           ],
         ],
       ),
@@ -1747,398 +2037,6 @@ class EditorialPagerState extends State<EditorialPager>
               ],
             ),
           ),
-        ),
-      );
-    },
-  );
-}
-
-class BriefCard extends StatelessWidget {
-  const BriefCard({
-    super.key,
-    required this.item,
-    required this.saved,
-    required this.onSave,
-    required this.onShare,
-    required this.onSource,
-  });
-  final Map<String, dynamic> item;
-  final bool saved;
-  final VoidCallback onSave, onShare, onSource;
-
-  void showDetails(BuildContext context) {
-    Widget row(IconData icon, String title, String value) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 13),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: clay, size: 21),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 3),
-                Text(value, style: const TextStyle(color: muted, height: 1.35)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: const Color(0xFFFFFDF9),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetContext).height * .82,
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Impact & next steps',
-                  style: TextStyle(
-                    fontFamily: 'serif',
-                    fontSize: 27,
-                    color: ink,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                const Text(
-                  'A practical readout for this briefing.',
-                  style: TextStyle(color: muted),
-                ),
-                const SizedBox(height: 14),
-                const Divider(),
-                row(
-                  Icons.info_outline,
-                  'Why it matters',
-                  item['why_it_matters']?.toString() ?? '',
-                ),
-                const Divider(),
-                row(
-                  Icons.check_box_outlined,
-                  'What to check',
-                  item['next_action']?.toString() ?? '',
-                ),
-                if ((item['source_label']?.toString() ?? '').isNotEmpty) ...[
-                  const Divider(),
-                  Text(
-                    'Source: ${item['source_label']}',
-                    style: const TextStyle(
-                      color: clay,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 17),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(sheetContext),
-                    child: const Text('Back to briefing'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget mediaIcon(
-    IconData icon,
-    String label,
-    VoidCallback action,
-    bool compact,
-  ) => Semantics(
-    button: true,
-    label: label,
-    child: Material(
-      color: Colors.white.withValues(alpha: .94),
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: action,
-        borderRadius: BorderRadius.circular(8),
-        child: SizedBox(
-          width: compact ? 31 : 35,
-          height: compact ? 31 : 35,
-          child: Icon(icon, size: compact ? 18 : 20, color: clay),
-        ),
-      ),
-    ),
-  );
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, size) {
-      final compact = size.maxHeight < 560, tiny = size.maxHeight < 430;
-      final fictional = item['fictional'] == true;
-      final technology = item['technology']?.toString() ?? '';
-      final source = fictional
-          ? 'Fictional example'
-          : item['source_label']?.toString() ?? 'Official source';
-      return Container(
-        padding: EdgeInsets.all(
-          tiny
-              ? 9
-              : compact
-              ? 12
-              : 16,
-        ),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: line),
-          borderRadius: BorderRadius.circular(15),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x10000000),
-              blurRadius: 14,
-              offset: Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.topLeft,
-                child: SizedBox(
-                  width:
-                      size.maxWidth -
-                      2 *
-                          (tiny
-                              ? 9
-                              : compact
-                              ? 12
-                              : 16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        height: tiny
-                            ? 76
-                            : compact
-                            ? 98
-                            : 124,
-                        width: double.infinity,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: Stack(
-                            children: [
-                              Positioned.fill(
-                                child: DecoratedBox(
-                                  decoration: const BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        Color(0xFFF9F4EE),
-                                        Color(0xFFF1DFD0),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                right: 25,
-                                top: 0,
-                                bottom: 0,
-                                child: Opacity(
-                                  opacity: .22,
-                                  child: techMark(
-                                    technology,
-                                    size: tiny
-                                        ? 70
-                                        : compact
-                                        ? 95
-                                        : 120,
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                top: 7,
-                                left: 7,
-                                right: 7,
-                                child: Row(
-                                  children: [
-                                    const Spacer(),
-                                    mediaIcon(
-                                      saved
-                                          ? Icons.bookmark
-                                          : Icons.bookmark_outline,
-                                      saved
-                                          ? 'Remove saved briefing'
-                                          : 'Save briefing',
-                                      onSave,
-                                      compact,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    mediaIcon(
-                                      Icons.ios_share_outlined,
-                                      'Share briefing',
-                                      onShare,
-                                      compact,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Positioned(
-                                right: 7,
-                                bottom: 7,
-                                child: item['source_url'] == null
-                                    ? Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 9,
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: muted,
-                                          borderRadius: BorderRadius.circular(
-                                            7,
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          'Sample only',
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 10,
-                                          ),
-                                        ),
-                                      )
-                                    : ConstrainedBox(
-                                        constraints: const BoxConstraints(maxWidth: 140),
-                                        child: FilledButton(
-                                          onPressed: onSource,
-                                          style: FilledButton.styleFrom(
-                                            backgroundColor: clay,
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(7),
-                                            ),
-                                          ),
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Text(
-                                                source,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(fontSize: 8, color: Colors.white70),
-                                              ),
-                                              const Text(
-                                                'Read source ↗',
-                                                style: TextStyle(fontSize: 9, color: Colors.white, fontWeight: FontWeight.w700),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      SizedBox(
-                        height: tiny
-                            ? 6
-                            : compact
-                            ? 8
-                            : 11,
-                      ),
-                      Row(
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: () => showDetails(context),
-                            icon: const Icon(Icons.info_outline, size: 14),
-                            label: const Text('Impact & actions', style: TextStyle(fontSize: 10)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: clay,
-                              backgroundColor: const Color(0xFFFFF9F5),
-                              side: const BorderSide(color: Color(0xFFDCBAA7)),
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              fictional
-                                  ? 'FICTIONAL SAMPLE · ${(item['type'] ?? 'UPDATE').toString().toUpperCase()}'
-                                  : (item['type'] ?? 'UPDATE').toString().toUpperCase(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: clay,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: .6,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        item['title']?.toString() ?? '',
-                        style: TextStyle(
-                          fontFamily: 'serif',
-                          fontSize: tiny
-                              ? 18
-                              : compact
-                              ? 21
-                              : 25,
-                          height: 1.05,
-                          fontWeight: FontWeight.w600,
-                          color: ink,
-                        ),
-                      ),
-                      SizedBox(
-                        height: tiny
-                            ? 4
-                            : compact
-                            ? 6
-                            : 9,
-                      ),
-                      Text(
-                        item['summary']?.toString() ?? '',
-                        style: TextStyle(
-                          fontSize: tiny
-                              ? 11
-                              : compact
-                              ? 12
-                              : 14,
-                          height: 1.27,
-                          color: ink,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
         ),
       );
     },
