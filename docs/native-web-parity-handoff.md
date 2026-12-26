@@ -1,5 +1,7 @@
 # Native and mobile web UI parity handoff
 
+> **Current-state note (30 November 2026):** The top sections are now Trending · Feed · AI, with Trending as default. Latest preview: `dist/techwatch-preview-1.0.12.apk` (`1.0.12+13`), not installed or visually verified on an Android device/emulator. See [CURRENT_HANDOFF.md](CURRENT_HANDOFF.md); historical navigation and build references below are superseded.
+
 ## Goal
 
 Make the Flutter Android app visually and behaviorally match the approved TechWatch mobile web interface. The user selected the **second** screenshot in the November 15, 2026 comparison as the final direction. It shows the compact TechWatch header, Feed / Your Stack / Trending / AI tabs, evenly spaced filter / swipe counter / Cards and List controls, illustrated briefing card, white source button at the image's top left, save and share buttons at the top right, and compact bottom navigation. Browser address and toolbar are not part of the app design.
@@ -27,7 +29,7 @@ Read `AGENTS.md` and `.codex/skills/techwatch-ui-parity/SKILL.md` before visual 
 
 ## Important constraints
 
-- Keep the Feed / Your Stack / Trending / AI navigation and the separate Health bottom tab.
+- Keep the current Trending / Feed / AI navigation and the separate Health bottom tab.
 - Keep permanent onboarding preferences distinct from temporary feed filters.
 - Preserve vertical one-briefing-per-screen swipes with the full summary visible without an inner card scroll.
 - Use the shared API for live briefings and health. Keep bundled illustrations as category art; story text changes independently of them.

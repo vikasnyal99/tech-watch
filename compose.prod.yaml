@@ -26,6 +26,8 @@ services:
       DATABASE_URL: postgresql+psycopg://techwatch:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the server .env file}@db:5432/techwatch
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in the server .env file}
       OFFLINE_MODE: ${OFFLINE_MODE:-0}
+      AUTOMATED_PIPELINE: '1'
+      EDITORIAL_ENFORCE_MIN_WORDS: ${EDITORIAL_ENFORCE_MIN_WORDS:-1}
     networks:
       private: {}
       proxy:
@@ -48,9 +50,33 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://techwatch:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the server .env file}@db:5432/techwatch
       OFFLINE_MODE: ${OFFLINE_MODE:-0}
+      AUTOMATED_PIPELINE: '1'
+      EDITORIAL_ENFORCE_MIN_WORDS: ${EDITORIAL_ENFORCE_MIN_WORDS:-1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      BEDROCK_REGION: ${BEDROCK_REGION:-us-east-1}
+      BEDROCK_MODEL: ${BEDROCK_MODEL:-global.openai.gpt-6-luna}
       AI_ENABLED: ${AI_ENABLED:-0}
       AUTO_PUBLISH_ROUTINE: ${AUTO_PUBLISH_ROUTINE:-0}
+    networks:
+      - private
+    depends_on:
+      api:
+        condition: service_healthy
+
+  discovery:
+    image: techwatch-app:local
+    command: ["python", "-m", "backend.ai_discovery"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://techwatch:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the server .env file}@db:5432/techwatch
+      OFFLINE_MODE: ${OFFLINE_MODE:-0}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_DISCOVERY_API_KEY: ${OPENAI_DISCOVERY_API_KEY:-}
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      BEDROCK_REGION: ${BEDROCK_REGION:-us-east-1}
+      BEDROCK_MODEL: ${BEDROCK_MODEL:-global.openai.gpt-6-luna}
+      AI_ENABLED: ${AI_ENABLED:-0}
     networks:
       - private
     depends_on:

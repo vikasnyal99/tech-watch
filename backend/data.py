@@ -8,9 +8,10 @@ TECHNOLOGIES = ['Python', 'Go', 'Java', 'PHP', 'TypeScript', 'Rust', 'Ruby', '.N
                 'Kubernetes', 'AWS', 'Google Cloud', 'Azure', 'Cloudflare', 'Akamai',
                 'GitHub', 'Docker', 'HashiCorp', 'PostgreSQL', 'Redis', 'Grafana', 'OpenAI',
                 'Node.js', 'Anthropic', 'AI models', 'FastAPI', 'Vue', 'Terraform',
-                'Laravel', 'Elasticsearch', 'Linux', 'MySQL', 'MongoDB', 'Kafka']
+                'Laravel', 'Elasticsearch', 'Linux', 'MySQL', 'MongoDB', 'Kafka', 'NGINX',
+                'Apache HTTP Server', 'OpenSSL', 'containerd']
 TOPICS = ['Backend & APIs', 'Frontend & Web', 'Cloud infrastructure', 'Kubernetes & containers', 'CI/CD & Developer tools', 'Reliability & observability', 'Security', 'AI models & APIs', 'Data & databases', 'Architecture & strategy']
-ROLES = ['Software engineer', 'Platform engineer', 'DevOps / cloud engineer', 'SRE', 'Product manager', 'Engineering leader']
+ROLES = ['Software engineer', 'Platform engineer', 'DevOps / cloud / SRE', 'Product manager', 'Engineering leader']
 
 def fixture_items():
     for item in FIXTURE['items']:

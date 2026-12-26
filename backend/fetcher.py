@@ -6,9 +6,9 @@ import socket
 import httpx
 
 
-ALLOWED_HOSTS = {'www.python.org', 'kubernetes.io', 'github.blog', 'aws.amazon.com',
-                 'blog.cloudflare.com', 'www.postgresql.org', 'openai.com',
-                 'cloudblog.withgoogle.com', 'azure.microsoft.com', 'feeds.feedburner.com',
+ALLOWED_HOSTS = {'www.python.org', 'kubernetes.io', 'github.blog', 'blog.github.com', 'aws.amazon.com',
+                 'blog.cloudflare.com', 'www.postgresql.org', 'openai.com', 'deepmind.google', 'blog.google',
+                 'cloudblog.withgoogle.com', 'cloud.google.com', 'claude.com', 'azure.microsoft.com', 'feeds.feedburner.com',
                  'blog.python.org', 'go.dev', 'inside.java', 'github.com',
                  'www.djangoproject.com', 'www.php.net', 'blog.rust-lang.org',
                  'www.ruby-lang.org', 'devblogs.microsoft.com', 'redis.io', 'grafana.com',
@@ -20,8 +20,13 @@ ALLOWED_HOSTS = {'www.python.org', 'kubernetes.io', 'github.blog', 'aws.amazon.c
                  'status.npmjs.org', 'www.vercel-status.com', 'status.mongodb.com',
                  'status.hashicorp.com', 'status.claude.com', 'health.aws.amazon.com',
                  'status.cloud.google.com', 'azure.status.microsoft',
-                 'status.grafana.com', 'status.digitalocean.com'}
+                 'status.grafana.com', 'status.digitalocean.com', 'nginx.org', 'httpd.apache.org',
+                 'cdn.kernel.org'}
 MAX_BYTES = 2_000_000
+
+
+class ResponseTooLarge(ValueError):
+    """Retrying cannot help until the publisher shrinks the page."""
 
 
 @dataclass(frozen=True)
@@ -76,14 +81,14 @@ def fetch_html(url: str, *, etag: str | None = None, last_modified: str | None =
                     return FetchResult(304, None, etag, last_modified, current)
                 response.raise_for_status()
                 content_type = response.headers.get('content-type', '').lower()
-                if not any(kind in content_type for kind in ('text/html', 'xml', 'rss', 'atom', 'application/json', 'application/octet-stream')):
+                if not any(kind in content_type for kind in ('text/html', 'text/plain', 'xml', 'rss', 'atom', 'application/json', 'application/octet-stream')):
                     raise ValueError('source did not return a supported feed or HTML')
                 chunks = []
                 total = 0
                 for chunk in response.iter_bytes():
                     total += len(chunk)
                     if total > MAX_BYTES:
-                        raise ValueError('source response too large')
+                        raise ResponseTooLarge('source response too large')
                     chunks.append(chunk)
                 payload = b''.join(chunks)
                 encoding = 'utf-16' if payload.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8'

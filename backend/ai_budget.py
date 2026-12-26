@@ -1,12 +1,14 @@
 """Conservative, idempotent AI budget reservations for the single worker."""
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+import os
 
 from sqlalchemy import text
 
 from backend.db import Session, engine
 
-MODEL = 'gpt-6-luna'
+MODEL = (os.getenv('BEDROCK_MODEL', 'global.openai.gpt-6-luna')
+         if os.getenv('AI_PROVIDER') == 'bedrock' else 'gpt-6-luna')
 PROMPT_VERSION = 'techwatch-source-v5'
 VERIFY_VERSION = 'techwatch-verify-v2'
 # Conservative input charge also covers the documented 1.25x cache-write
@@ -21,8 +23,14 @@ RESERVED_INPUT_TOKENS = 7000
 RESERVATION_MICROUSD = int(RESERVED_INPUT_TOKENS * INPUT_MICROUSD_PER_TOKEN
                            + MAX_OUTPUT_TOKENS * OUTPUT_MICROUSD_PER_TOKEN)
 DEFAULT_MONTHLY_CAP_MICROUSD = 5_000_000
-DEFAULT_DAILY_CALL_CAP = 50
-DEFAULT_DAILY_ROUTINE_CAP = 30
+DEFAULT_DAILY_CALL_CAP = 300
+DEFAULT_DAILY_ROUTINE_CAP = 150
+
+
+def key_rejected(error: Exception) -> bool:
+    """A refused credential never reaches the model, so it cannot be billed."""
+    response = getattr(error, 'response', None)
+    return getattr(response, 'status_code', None) in (401, 403)
 
 
 class BudgetUnavailable(Exception):
@@ -60,6 +68,8 @@ def reserve(revision_id: str, *, urgent: bool = False,
         tomorrow = (stamp + timedelta(days=1)).strftime('%Y-%m-%d')
         used_today = db.execute(text('SELECT count(*) FROM ai_requests WHERE created_at>=:day AND created_at<:tomorrow'),
                                 {'day': day, 'tomorrow': tomorrow}).scalar_one()
+        used_today += db.execute(text('SELECT count(*) FROM ai_discovery_runs WHERE created_at>=:day AND created_at<:tomorrow'),
+                                 {'day': day, 'tomorrow': tomorrow}).scalar_one()
         routine_today = db.execute(text("SELECT count(*) FROM ai_requests WHERE created_at>=:day AND created_at<:tomorrow AND priority='routine'"),
                                    {'day': day, 'tomorrow': tomorrow}).scalar_one()
         if budget['spent_microusd'] + budget['reserved_microusd'] + RESERVATION_MICROUSD > budget['cap_microusd']:
@@ -83,14 +93,14 @@ def reserve(revision_id: str, *, urgent: bool = False,
 
 
 def settle(request_id: str, *, input_tokens: int | None, output_tokens: int | None,
-           error: str | None = None, db=None) -> int:
-    """Charge conservatively, including unknown usage and cache writes."""
+           error: str | None = None, rejected: bool = False, db=None) -> int:
+    """Charge conservatively for unknown usage, except a refused credential."""
     known = isinstance(input_tokens, int) and isinstance(output_tokens, int) and input_tokens >= 0 and output_tokens >= 0
-    spent = int(input_tokens * INPUT_MICROUSD_PER_TOKEN + output_tokens * OUTPUT_MICROUSD_PER_TOKEN) if known else RESERVATION_MICROUSD
+    spent = int(input_tokens * INPUT_MICROUSD_PER_TOKEN + output_tokens * OUTPUT_MICROUSD_PER_TOKEN) if known else (0 if rejected else RESERVATION_MICROUSD)
     if db is None:
         with Session.begin() as own_db:
             return settle(request_id, input_tokens=input_tokens, output_tokens=output_tokens,
-                          error=error, db=own_db)
+                          error=error, rejected=rejected, db=own_db)
     row = db.execute(text('SELECT month,reserved_microusd,status FROM ai_requests WHERE id=:id'),
                      {'id': request_id}).mappings().one()
     if row['status'] != 'reserved':

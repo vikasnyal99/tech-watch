@@ -3,6 +3,7 @@
 Short source excerpts remain drafts; editors add facts only after checking the source.
 """
 
+import os
 import re
 
 FIELD_LIMITS = {
@@ -12,7 +13,19 @@ FIELD_LIMITS = {
     'next_action': 95,
 }
 MIN_SUMMARY = 130
+MIN_SUMMARY_WORDS = 35
+MAX_TITLE_WORDS = 9
 TOTAL_LIMIT = 760
+
+
+def summary_word_count(value: str) -> int:
+    """Count whitespace-separated words, keeping package names and versions intact."""
+    return len(value.split())
+
+
+def enforce_summary_word_minimum() -> bool:
+    """Leave the gate off during the shadow rollout; enable explicitly after review."""
+    return os.getenv('EDITORIAL_ENFORCE_MIN_WORDS') == '1'
 
 
 def validate_briefing_copy(item: dict, *, allow_short_sample: bool = False) -> list[str]:
@@ -24,8 +37,16 @@ def validate_briefing_copy(item: dict, *, allow_short_sample: bool = False) -> l
             continue
         if len(value) > limit:
             errors.append(f'{field} exceeds {limit} characters')
+        if field == 'title' and enforce_summary_word_minimum() and not allow_short_sample:
+            if summary_word_count(value) > MAX_TITLE_WORDS:
+                errors.append(f'title exceeds {MAX_TITLE_WORDS} words')
+            if value.rstrip().endswith(('…', '...')):
+                errors.append('title must be complete')
         if field == 'summary' and len(value) < MIN_SUMMARY and not allow_short_sample:
             errors.append(f'summary needs at least {MIN_SUMMARY} source-backed characters')
+        if (field == 'summary' and enforce_summary_word_minimum()
+                and summary_word_count(value) < MIN_SUMMARY_WORDS and not allow_short_sample):
+            errors.append(f'summary needs at least {MIN_SUMMARY_WORDS} source-backed words')
         if value != value.strip() or '\n' in value:
             errors.append(f'{field} must be a single trimmed line')
 

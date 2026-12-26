@@ -12,12 +12,15 @@ from bs4 import BeautifulSoup
 
 SOURCES = (
     ('kubernetes-blog', 'Kubernetes', 'https://kubernetes.io/feed.xml', 'Kubernetes & containers'),
-    ('github-changelog', 'GitHub', 'https://github.blog/changelog/feed/', 'CI/CD & Developer tools'),
+    ('github-mcp-releases', 'GitHub', 'https://github.com/github/github-mcp-server/releases.atom', 'AI models & APIs'),
+    ('nvidia-openshell-releases', 'NVIDIA', 'https://github.com/NVIDIA/OpenShell/releases.atom', 'AI models & APIs'),
+    ('github-changelog', 'GitHub', 'https://blog.github.com/changelog/feed/', 'CI/CD & Developer tools'),
     ('aws-news', 'AWS', 'https://aws.amazon.com/blogs/aws/feed/', 'Cloud infrastructure'),
     ('aws-security', 'AWS', 'https://aws.amazon.com/security/security-bulletins/rss/feed/', 'Security'),
     ('cloudflare-blog', 'Cloudflare', 'https://blog.cloudflare.com/rss/', 'Cloud infrastructure'),
     ('postgresql-news', 'PostgreSQL', 'https://www.postgresql.org/news.rss', 'Data & databases'),
     ('openai-news', 'OpenAI', 'https://openai.com/news/rss.xml', 'AI models & APIs'),
+    ('google-deepmind-blog', 'Google DeepMind', 'https://deepmind.google/blog/rss.xml', 'AI models & APIs'),
     ('gcp-blog', 'Google Cloud', 'https://cloudblog.withgoogle.com/rss/', 'Cloud infrastructure'),
     ('azure-blog', 'Azure', 'https://azure.microsoft.com/en-us/blog/feed/', 'Cloud infrastructure'),
     ('akamai-blog', 'Akamai', 'https://feeds.feedburner.com/akamai/blog', 'Cloud infrastructure'),
@@ -51,6 +54,11 @@ SOURCES = (
     ('elasticsearch-releases', 'Elasticsearch', 'https://github.com/elastic/elasticsearch/releases.atom', 'Data & databases'),
     ('linux-releases', 'Linux', 'https://www.kernel.org/feeds/kdist.xml', 'Cloud infrastructure'),
     ('github-advisories', 'Security advisories', 'https://api.github.com/advisories?type=reviewed&sort=updated&per_page=50', 'Security'),
+    ('nginx-security', 'NGINX', 'https://nginx.org/news.html', 'Security'),
+    ('apache-httpd-security', 'Apache HTTP Server', 'https://httpd.apache.org/security/vulnerabilities_24.html', 'Security'),
+    ('openssl-releases', 'OpenSSL', 'https://github.com/openssl/openssl/releases.atom', 'Security'),
+    ('containerd-advisories', 'containerd', 'https://api.github.com/repos/containerd/containerd/security-advisories?per_page=100', 'Security'),
+    ('docker-engine-advisories', 'Docker', 'https://api.github.com/repos/moby/moby/security-advisories?per_page=100', 'Security'),
     ('mongodb-updates', 'MongoDB', 'https://www.mongodb.com/products/updates/rss/', 'Data & databases'),
     ('kafka-blog', 'Kafka', 'https://kafka.apache.org/blog/', 'Data & databases'),
     ('mysql-tags', 'MySQL', 'https://github.com/mysql/mysql-server/tags.atom', 'Data & databases'),
@@ -64,10 +72,12 @@ ENTRY_HOSTS = {
 
 SOURCE_ADAPTERS = {'anthropic-news': 'news_html', 'anthropic-models': 'news_html',
                    'kafka-blog': 'news_html',
-                   'github-advisories': 'ghsa'}
-ARTICLE_FEEDS = {'node-blog', 'node-security', 'anthropic-news', 'anthropic-models', 'kafka-blog'}
-RELEASE_FEEDS = {'fastapi-releases', 'vue-releases', 'terraform-releases', 'laravel-releases',
-                 'elasticsearch-releases', 'linux-releases'}
+                   'github-advisories': 'ghsa', 'containerd-advisories': 'ghsa',
+                   'docker-engine-advisories': 'ghsa', 'nginx-security': 'nginx_news',
+                   'apache-httpd-security': 'apache_security'}
+ARTICLE_FEEDS = {'google-deepmind-blog', 'node-blog', 'node-security', 'anthropic-news', 'anthropic-models', 'kafka-blog', 'openai-news', 'linux-releases', 'kubernetes-blog'}
+RELEASE_FEEDS = {'github-mcp-releases', 'nvidia-openshell-releases', 'fastapi-releases', 'vue-releases', 'terraform-releases', 'laravel-releases',
+                 'elasticsearch-releases', 'linux-releases', 'openssl-releases'}
 
 # This endpoint alternates between valid responses and TLS handshake failures here.
 DISABLED_BY_DEFAULT = {'docker-blog'}
@@ -86,7 +96,27 @@ class Entry:
 
 
 def clean(value: str) -> str:
-    return re.sub(r'\s+', ' ', BeautifulSoup(value or '', 'html.parser').get_text(' ', strip=True)).strip()
+    soup = BeautifulSoup(value or '', 'html.parser')
+    # Google's blog feed leaks its CMS objects as text, including a memory
+    # address that differs between fetches of an unchanged article.
+    for block in soup.select('dl'):
+        detail = block.find('dd')
+        if detail and detail.get_text().lstrip().startswith('<ListValue:'):
+            block.decompose()
+    return re.sub(r'\s+', ' ', soup.get_text(' ', strip=True)).strip()
+
+
+def release_note_excerpt(value: str) -> str:
+    """Preserve the boundaries of source list items as readable sentences."""
+    soup = BeautifulSoup(value or '', 'html.parser')
+    parts = []
+    for node in soup.select('p, li'):
+        if node.find_parent(['p', 'li']):
+            continue
+        part = clean(str(node))
+        if len(part) >= 12:
+            parts.append(part.rstrip('. ') + '.')
+    return ' '.join(parts) if parts else clean(value)
 
 
 def canonical_url(value: str, feed_url: str, allowed_hosts: set[str] | None = None) -> str | None:
@@ -98,7 +128,7 @@ def canonical_url(value: str, feed_url: str, allowed_hosts: set[str] | None = No
 
 def classify(title: str) -> str:
     lower = title.casefold()
-    if any(word in lower for word in ('cve-', 'vulnerab', 'security advisory', 'security release')):
+    if any(word in lower for word in ('cve-', 'vulnerab', 'security advisory', 'security release', 'security update', 'security fix')):
         return 'security'
     if any(word in lower for word in ('deprecat', 'breaking change', 'end of support', 'end-of-life')):
         return 'deprecation'
@@ -121,7 +151,8 @@ def score(title: str, kind: str, published: str | None, stamp: datetime | None =
 
 
 def parse_feed(xml: str, feed_url: str, limit: int = 12, allowed_hosts: set[str] | None = None,
-               allow_missing_excerpt: bool = False, force_release: bool = False) -> list[Entry]:
+               allow_missing_excerpt: bool = False, force_release: bool = False,
+               security_from_excerpt: bool = False, preserve_blocks: bool = False) -> list[Entry]:
     parsed = feedparser.parse(xml)
     if parsed.bozo and not parsed.entries:
         raise ValueError('invalid RSS or Atom feed')
@@ -132,7 +163,8 @@ def parse_feed(xml: str, feed_url: str, limit: int = 12, allowed_hosts: set[str]
     for item in parsed.entries:
         title = clean(item.get('title', ''))
         url = canonical_url(item.get('link', ''), feed_url, allowed_hosts)
-        excerpt = clean(item.get('summary', '') or item.get('description', ''))
+        description = item.get('summary', '') or item.get('description', '')
+        excerpt = release_note_excerpt(description) if preserve_blocks else clean(description)
         if not title or not url or (not excerpt and not allow_missing_excerpt) or url in seen:
             continue
         published = None
@@ -149,8 +181,14 @@ def parse_feed(xml: str, feed_url: str, limit: int = 12, allowed_hosts: set[str]
                     published = datetime(*item[key][:3], tzinfo=timezone.utc).date().isoformat()
                     break
         kind = 'release' if force_release else classify(title)
+        # Rust's official stable announcements omit the word 'release'.
+        rust_stable = urlparse(feed_url).hostname == 'blog.rust-lang.org' and bool(re.fullmatch(r'Announcing Rust \d+\.\d+\.\d+', title, re.I))
+        if rust_stable:
+            kind = 'release'
+        if security_from_excerpt and re.search(r'\bCVE-\d{4}-\d{4,}\b|\bsecurity (?:patch|release|update)\b', excerpt, re.I):
+            kind = 'security'
         accepted.append(Entry(sha256(url.encode()).hexdigest()[:24], title[:500], url,
-                              excerpt[:4000], published, kind, score(title, kind, published)))
+                              excerpt[:4000], published, kind, max(72, score(title, kind, published)) if rust_stable else score(title, kind, published)))
         seen.add(url)
         if len(accepted) >= limit:
             break

@@ -43,3 +43,8 @@
 @media(max-width:365px){.feed-controls.has-pager,.feed-controls.no-pager{grid-template-columns:minmax(0,1fr) 60px minmax(0,1fr);gap:4px}.feed-controls .slide-indicator{width:60px}.feed-page .slide-step{width:11px;min-width:11px}.feed-controls .mode button{min-width:0;padding:4px 2px;gap:2px;font-size:10px}.feed-controls .mode button .ui-icon{width:12px;height:12px}}
 @media(max-height:650px){.feed-controls.has-pager,.feed-controls.no-pager{height:50px}.feed-page .filter-control{height:38px}.feed-page .card-stage{height:calc(100dvh - 205px)}}
 @media(max-height:540px){.feed-controls.has-pager,.feed-controls.no-pager{height:44px}.feed-page .filter-control{height:34px}.feed-page .card-stage{height:calc(100dvh - 181px)}}
+
+.filter-control:has(.trending-select){position:relative}
+.feed-controls .trending-select{appearance:none;-webkit-appearance:none;text-align:center;text-align-last:center;cursor:pointer;padding-right:18px;font-size:12px;font-weight:700}
+.trending-select-chevron{position:absolute;right:7px;top:50%;transform:translateY(-50%);display:grid;place-items:center;pointer-events:none;color:#8d4a32}
+.trending-select-chevron .ui-icon{width:10px;height:10px}

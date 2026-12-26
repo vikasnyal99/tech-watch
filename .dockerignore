@@ -5,3 +5,11 @@ __pycache__
 *.db
 design_references
 docs
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.p8
+*.mobileprovision

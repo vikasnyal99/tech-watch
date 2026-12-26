@@ -1,5 +1,7 @@
 # TechWatch — Codex handoff
 
+> **Current starting point:** Read [CURRENT_HANDOFF.md](docs/CURRENT_HANDOFF.md). Much of the historical text below predates the current three-tab navigation and automated publishing pipeline; defer to the current handoff and implementation where they conflict.
+
 For the running source-to-screen pipeline, importance tiers, unread Breaking
 alerts, AI billing controls and a file-by-file change map, read the
 [engine guide](docs/ENGINE_GUIDE.md).

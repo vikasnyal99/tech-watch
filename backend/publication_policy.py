@@ -48,7 +48,7 @@ def routine_auto_publishable(analysis: dict, *, source_title: str, source_text: 
 def needs_second_check(analysis: dict, *, source_title: str, source_text: str,
                        release_type: str, published_at: str | None,
                        today: date | None = None) -> bool:
-    """Only source-rich, recent consequential drafts qualify for an extra AI call."""
+    """Offer source-rich, recent drafts an independent automatic check."""
     if analysis.get('rule_version') != 'ai-evidence-v2' or analysis.get('confidence') != 'high':
         return False
     if not 200 <= len(source_text.strip()) <= 4000 or EDITORIAL_NOISE.search(source_title):
@@ -59,11 +59,7 @@ def needs_second_check(analysis: dict, *, source_title: str, source_text: str,
         return False
     if not 0 <= age <= 7 or validate_briefing_copy(analysis):
         return False
-    consequential = (release_type in ('security', 'deprecation')
-                     or bool(RISK_WORDS.search(source_title + ' ' + source_text[:500])))
-    if not consequential or analysis.get('severity') not in ('medium', 'high', 'critical'):
-        return False
-    if release_type == 'security' and analysis.get('severity') not in ('high', 'critical'):
+    if analysis.get('severity') not in ('low', 'medium', 'high', 'critical'):
         return False
     evidence = analysis.get('evidence_quote') or ''
     summary_evidence = analysis.get('summary_evidence_quote') or ''

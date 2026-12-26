@@ -1,0 +1,44 @@
+# TechWatch iOS release readiness
+
+Audit date: 23 November 2026. This is a readiness checklist, not App Review approval or a security certification.
+
+## Current state
+
+- A Flutter-generated iOS scaffold is in `mobile/ios`. It uses the provisional bundle identifier `com.zivantaai.techwatch`, app display name TechWatch, and iOS deployment target 15.0. The Apple account must own or register the identifier. No development team, signing certificate, or provisioning profile is set in this repository.
+- The scaffold's AppIcon files are Flutter template placeholders, not approved TechWatch artwork. Replace every required app-icon asset with a correctly sized, nontransparent, final TechWatch icon before shipping. The launch screen is also the Flutter template and should be reviewed on-device.
+- The working environment is Linux; Xcode, iOS builds, signing, simulator/device testing, App Store Connect upload, and Apple review cannot be verified here. No iOS build or IPA has been produced.
+- The public `/privacy` page was found to contain outdated HTTP-preview wording. `web/privacy.html` was corrected and deployed; independently review its statements against actual practices, retention, support contact and applicable requirements.
+- The app has guest installations and no sign-in. It stores a randomly generated installation ID and caches preferences and feed data using shared preferences; the backend stores preferences, bookmarks and engagement linked to that identifier. Settings provides a privacy link and Delete my data. The identifier acts as a bearer secret for those guest records; production access controls, rate limits, logs and backup retention require review before treating it as a secure account.
+- This is a source-based news service. Inventory the rights and permitted uses for every publisher's headlines, excerpts, generated summaries, images, trademarks and links. A public RSS feed or attribution alone does not prove permission to reproduce material. Review Apple guidelines 2.1, 4.2, 5.1 and 5.2 against the final build and actual publisher terms.
+- The current iOS dependency tree includes privacy manifests in `shared_preferences_foundation` and `share_plus`. Validate all manifests, required-reason API declarations and the Xcode privacy report in the actual final archive; complete App Store Connect privacy answers using actual final build and server practices.
+
+## Build and review on a Mac
+
+1. Choose an Apple Developer Program individual or eligible organization membership. Verify bundle ID availability and decide seller identity before signing. Membership and paid/individual-versus-organization decisions belong to the account owner.
+2. Use a Mac with a supported macOS and Apple-required Xcode and iOS SDK. Run `flutter pub get` in `mobile`; open `ios/Runner.xcworkspace`, configure signing with the correct Apple team, review bundle ID, deployment target, device families, capabilities and final icons.
+3. Run `flutter analyze` and `flutter test`; build an unsigned validation archive first, then sign/archive using Xcode or `flutter build ipa --release --build-name=1.0.0 --build-number=1 --dart-define=API_BASE_URL=https://techwatch.zivantaai.com` after confirming settings and version. No iOS flavors currently exist.
+4. Test on a physical iPhone and all device families offered, plus appropriate simulators. Verify startup/onboarding, Trending periods, Feed/Your Stack/AI, horizontal and vertical gestures, reading and accessibility text sizes, source links, share including iPad popover if iPad is supported, bookmarks, data deletion, offline/recovery, stale cached data, background/resume and low connectivity.
+5. Upload to App Store Connect, use TestFlight for internal testing, and complete external beta review if applicable. Provide accurate contact information, privacy policy URL, data-collection disclosures, age rating, real iOS screenshots, support URL, category, rights evidence and review notes. State that no login is required and keep the backend reachable for Apple review.
+6. Submit the tested archive and respond to Apple feedback. Approval and timing are Apple's decision; do not claim guaranteed acceptance.
+
+## Audit evidence and limits
+
+- Flutter static analysis and 14 widget tests passed on Linux; these do not verify iOS native integration or iPhone/iPad behavior.
+- OSV query of 75 hosted packages in `mobile/pubspec.lock` reported no matching advisories at the time of the audit. This is a point-in-time version database check, not a complete security assessment.
+- The production Python image initially had `pip 25.0.1` with OSV advisories. This is an installation/build-tool issue; exposure depends on package installation paths and inputs, and no live exploitation was demonstrated. Its runtime `soupsieve` was already 4.0.1. The local Python environment initially had `soupsieve 3.0.4`, affected by GHSA-mmhr-3c5m-f64f. Its practical exposure depends on whether untrusted CSS selectors reach Soup Sieve; TechWatch's direct selector usage needs continuing review.
+- Local build files now pin `pip==26.3` and require `soupsieve>=4.0.1,<5`. A freshly built test image using these requirements had no OSV matches among the 36 Python packages checked and passed the backend suite. The hardening changes were deployed; the production image now uses pip 26.3 and soupsieve 4.1.3, and a repeat OSV query of its 36 installed Python packages reported no matches. The local environment was upgraded as well.
+- The public reverse proxy returned 404 for `/admin/review-queue` and `/openapi.json` during the audit. This is not a penetration test, exhaustive network scan, malware scan or proof that all endpoints, infrastructure and dependencies are secure.
+
+Primary references: [Apple enrollment](https://developer.apple.com/help/account/membership/program-enrollment/), [fee waiver](https://developer.apple.com/help/account/membership/fee-waivers/), [review guidelines](https://developer.apple.com/app-store/review/guidelines/), [privacy details](https://developer.apple.com/app-store/app-privacy-details/), [iOS SDK upload requirement](https://developer.apple.com/news/upcoming-requirements/?id=04282026a), [test on devices](https://developer.apple.com/help/app-review/before-submitting-for-review/test-compatible-devices/), [screenshots](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/), [TestFlight](https://developer.apple.com/testflight/).
+- Bandit scanned 2,962 lines of backend Python and reported one medium-severity, low-confidence SQL-construction warning at `backend/main.py` in engagement updates. Manual inspection found that the interpolated column comes from a fixed three-entry mapping selected by a validated enum, while user values use bound parameters; this is not a demonstrated SQL injection. This scan does not cover the Dart/native client or prove the rest of the code secure.
+- Release wording: the mobile-web list no longer labels every official update as reviewed; it says “Official source updates.” The Flutter empty-state copy likewise no longer implies every briefing has been reviewed. The web wording and corrected policy are deployed; the Flutter wording and iOS scaffold are local source changes until a native build is made.
+
+## Recheck: 29 November 2026
+
+- The public API health endpoint, homepage and privacy page returned successful GET responses. The privacy page lists `admin@zivantaai.com`; delivery and monitoring of that mailbox were not verified.
+- Flutter 3.47.8 / Dart 3.13.7 on Linux: `flutter analyze --no-pub` passed after ten mechanical brace fixes; `flutter test --no-pub` passed 24 tests. These checks do not run or sign iOS.
+- The iOS AppIcon is still the Flutter template. No approved production icon or signed build was created. The launch image assets are one-pixel blank templates.
+- The iOS project currently supports iPhone and iPad. An actual iPhone and, if iPad support remains enabled, iPad or simulator must be tested, including share and layout behavior.
+- Push alerts are currently a saved preference only, clearly labelled unavailable in onboarding; no APNs delivery is implemented. Do not market this as functioning push notification delivery.
+- The current live privacy policy, App Store privacy questionnaire, publisher rights and support contact require owner review for the final build. The existing guest installation identifier acts as a bearer credential; audit the deployment and retention of installation-linked data before release.
+- A source-only Mac transfer archive, `dist/techwatch-ios-source-1.0.10.zip`, and `docs/IOS_MAC_HANDOFF.md` were prepared. They are not an IPA or an App Store submission. The iOS directory is currently untracked in Git and must not be omitted when transferring the project.

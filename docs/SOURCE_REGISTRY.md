@@ -1,16 +1,22 @@
 # Official feed registry
 
-43 configured official sources: RSS/Atom feeds, source pages, and GitHub's reviewed advisory API. Forty-two are enabled by default; Docker remains disabled. The Python downloads parser is a separate source and remains disabled by default, although an operator can enable it.
+51 configured official sources: RSS/Atom feeds, source pages, and GitHub's reviewed advisory API. Fifty are enabled by default; the Docker blog remains disabled. The Python downloads parser is a separate source and remains disabled by default, although an operator can enable it.
 
 | Technology | Feed | Default |
 |---|---|---|
+| NGINX | [nginx-security](https://nginx.org/news.html) | Enabled; extracts dated security releases that cite CVEs |
+| Apache HTTP Server | [official 2.4 security advisories](https://httpd.apache.org/security/vulnerabilities_24.html) | Enabled; individual CVEs, with only explicit release dates |
+| OpenSSL | [official releases](https://github.com/openssl/openssl/releases) | Enabled; CVE-bearing and security patch descriptions are classified as security; not a complete advisory feed |
+| containerd | [project security advisories](https://github.com/containerd/containerd/security/advisories) | Enabled; high and critical published advisories |
+| Docker | [Docker Engine project advisories](https://github.com/moby/moby/security/advisories) | Enabled; high and critical published advisories, separate from the disabled blog |
 | Kubernetes | [kubernetes-blog](https://kubernetes.io/feed.xml) | Enabled |
-| GitHub | [github-changelog](https://github.blog/changelog/feed/) | Enabled |
+| GitHub | [github-changelog](https://blog.github.com/changelog/feed/) | Enabled |
 | AWS | [aws-news](https://aws.amazon.com/blogs/aws/feed/) | Enabled |
 | AWS | [aws-security](https://aws.amazon.com/security/security-bulletins/rss/feed/) | Enabled |
 | Cloudflare | [cloudflare-blog](https://blog.cloudflare.com/rss/) | Enabled |
 | PostgreSQL | [postgresql-news](https://www.postgresql.org/news.rss) | Enabled |
 | OpenAI | [openai-news](https://openai.com/news/rss.xml) | Enabled |
+| Google DeepMind | [official blog RSS](https://deepmind.google/blog/rss.xml) | Enabled for source-backed AI coverage; official redirects to blog.google are supported |
 | Google Cloud | [gcp-blog](https://cloudblog.withgoogle.com/rss/) | Enabled |
 | Azure | [azure-blog](https://azure.microsoft.com/en-us/blog/feed/) | Enabled |
 | Akamai | [akamai-blog](https://feeds.feedburner.com/akamai/blog) | Enabled |
@@ -48,6 +54,8 @@
 
 ## Ingestion and publication
 
-The worker checks three advisory feeds every 10 minutes, other enabled sources every 30 minutes, and Python releases hourly, with size, timeout, HTTPS and host limits. It retains a bounded response when changed, extracts titles, dates, links and up to 4,000 characters of source text, rejects off-host article links unless explicitly allowed, deduplicates canonical URLs and same-day matching titles, and ranks drafts. Node.js, Anthropic and Kafka article fetches run as separate bounded jobs. GitHub reviewed advisories include package ecosystem, affected range and first patched version where supplied by the API. A human reviews the source excerpt, edits one-screen copy, and publishes or rejects each draft. The card links to the original publisher. Source excerpts are evidence of what the publisher posted; they are not independent verification of user impact.
+The worker checks priority advisory sources every 10 minutes, other enabled sources every 30 minutes, and Python releases hourly, with size, timeout, HTTPS and host limits. It retains a bounded response when changed, extracts titles, dates, links and up to 4,000 characters of source text, rejects off-host article links unless explicitly allowed, deduplicates canonical URLs and same-day matching titles, and ranks drafts. Node.js, Anthropic and Kafka article fetches run as separate bounded jobs. GitHub reviewed advisories include package ecosystem, affected range and first patched version where supplied by the API. New discoveries become drafts; configured AI and publication gates can publish supported items, while drafts without sufficient evidence remain held for review. The card links to the original publisher. Source excerpts are evidence of what the publisher posted; they are not independent verification of user impact.
 
 The normal Feed shows reviewed live items matching the installation's selected topics and followed technologies; role interests apply when neither is selected. Following “AI models” matches the AI models & APIs topic across providers. Trending selects broadly significant reviewed stories independently of those interests. Fictional fixtures appear only when no live items exist or `?demo=true` is passed to the feed API. Docker is registered but disabled because TLS handshakes were intermittent in this environment. React and several other projects are sourced from their official GitHub releases feeds. New discoveries remain drafts until review; source count is not the number of published cards. Separate official status checks appear immediately in Health, and changed active incidents create reviewable briefing drafts.
+
+Developer AI release coverage also includes [GitHub MCP Server releases](https://github.com/github/github-mcp-server/releases) and [NVIDIA OpenShell releases](https://github.com/NVIDIA/OpenShell/releases). Only stable version tags are admitted from these feeds; ordinary intake, source evidence and publication checks still apply. The discovery worker can also fetch eligible article paths on `claude.com` and `cloud.google.com` under their existing official source records.

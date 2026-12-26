@@ -52,7 +52,8 @@ def parse_status_page(provider_id: str, name: str, homepage: str, payload: dict)
             'impact': str(item.get('impact') or 'unknown'),
             'summary': str(updates[0].get('body') or '')[:600] if updates else '',
             'updated_at': item.get('updated_at'),
-            'started_at': item.get('created_at'),
+            'started_at': item.get('started_at') or item.get('created_at'),
+            'resolved_at': item.get('resolved_at'),
             'url': f'{homepage}/incidents/{incident_id}',
         })
     # Some public status APIs expose component state but omit incident records.
@@ -171,6 +172,39 @@ def _fetch_provider(config):
         return ({'id': provider_id, 'name': name, 'url': homepage,
                  'indicator': 'unknown', 'description': 'Status temporarily unavailable',
                  'available': False}, [])
+
+
+def recent_statuspage_incidents(days: int = 7):
+    """Collect resolved incidents separately from the active Health snapshot."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    providers = [config for config in PROVIDERS if config[3] == 'statuspage']
+    def fetch(config):
+        provider_id, name, homepage, _ = config
+        try:
+            payload = json.loads(fetch_html(f'{homepage}/api/v2/incidents.json').body or '{}')
+            result = []
+            for item in payload.get('incidents', [])[:50]:
+                if item.get('status') not in ('resolved', 'postmortem') or not item.get('id'):
+                    continue
+                try:
+                    updated = datetime.fromisoformat(item['updated_at'].replace('Z', '+00:00'))
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if updated < cutoff:
+                    continue
+                updates = item.get('incident_updates') or []
+                result.append({'id': f"{provider_id}:{item['id']}", 'provider': name,
+                    'title': str(item.get('name') or 'Service incident')[:250],
+                    'status': item['status'], 'impact': str(item.get('impact') or 'unknown'),
+                    'summary': str(updates[0].get('body') or '')[:600] if updates else '',
+                    'updated_at': item.get('updated_at'), 'started_at': item.get('started_at') or item.get('created_at'),
+                    'resolved_at': item.get('resolved_at'), 'url': f"{homepage}/incidents/{item['id']}"})
+            return result
+        except Exception as error:
+            print(f'Status history unavailable for {name}: {type(error).__name__}', flush=True)
+            return []
+    with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+        return [item for group in pool.map(fetch, providers) for item in group]
 
 
 def service_snapshot(force: bool = False):

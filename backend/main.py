@@ -1,21 +1,25 @@
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from typing import Annotated
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import text
 from backend.db import Session, migrate
+from backend.request_safety import RequestSafetyMiddleware
 from backend.data import fixture_items, TECHNOLOGIES, TOPICS, ROLES
-from backend.feed_selection import personal_feed, trending_feed, breaking_attention, importance
+from backend.feed_selection import personal_feed, trending_feed, period_trending, editorial_score, breaking_attention, importance, ROLE_TOPICS, diverse_order, freshness
+from backend.rss_source import SOURCES
+from backend.ai_editorial import developer_ai_relevant, ai_editorial_value, period_ai
 from backend.ai_budget import usage_snapshot
 from backend.service_health import service_snapshot
 from backend.pipeline import ingest
 from backend.engine import (seed_source, seed_rss_sources, published_items, review_queue, attention_queue, review_decision,
-                            manual_recheck, edit_brief, source_health, configure_source, event_detail, draft_detail)
+                            manual_recheck, edit_brief, source_health, configure_source, event_detail, draft_detail, pipeline_health)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -25,6 +29,7 @@ async def lifespan(app):
     yield
 
 app = FastAPI(title='TechWatch', lifespan=lifespan)
+app.add_middleware(RequestSafetyMiddleware)
 app.mount('/assets', StaticFiles(directory='web'), name='assets')
 
 class Preferences(BaseModel):
@@ -37,6 +42,31 @@ class Preferences(BaseModel):
     reduced_motion: bool = False
     onboarded: bool = False
 
+PreferenceValue = Annotated[str, StringConstraints(max_length=128)]
+
+
+class PreferencesUpdate(Preferences):
+    # Apply bounded input limits without changing how existing records are read.
+    roles: list[PreferenceValue] = Field(default_factory=list, max_length=100)
+    topics: list[PreferenceValue] = Field(default_factory=list, max_length=100)
+    follows: list[PreferenceValue] = Field(default_factory=list, max_length=100)
+    signals: list[PreferenceValue] = Field(default_factory=list, max_length=100)
+    alert_delivery: Annotated[str, StringConstraints(max_length=40)] = 'in_app'
+    text_size: Annotated[str, StringConstraints(max_length=40)] = 'regular'
+
+
+def new_installation_preferences():
+    # Defaults apply only when no preference record exists. Explicitly empty
+    # choices in saved preferences must stay empty.
+    return Preferences(
+        roles=['Software engineer'],
+        topics=['Backend & APIs', 'Frontend & Web', 'Cloud infrastructure', 'Security', 'Data & databases'],
+        follows=['Python', 'Node.js', 'Java', 'Go', 'AWS', 'Google Cloud', 'Azure',
+                 'Cloudflare', 'Akamai', 'AI models', 'React', 'PostgreSQL', 'Redis', 'MySQL'],
+        signals=['Security', 'Breaking changes'],
+        alert_delivery='push',
+    )
+
 class CandidateBatch(BaseModel):
     candidates: list[dict] = Field(default_factory=list)
 
@@ -47,6 +77,9 @@ class BriefEdit(BaseModel):
     next_action: str | None = None
     severity: str | None = None
     evidence_quote: str | None = None
+    rank_score: int | None = None
+    rank_reason: str | None = None
+    rank_until: str | None = None
 
 class SourceConfig(BaseModel):
     enabled: bool | None = None
@@ -63,7 +96,7 @@ def installation(value: str | None):
 def prefs(ident):
     with Session() as db:
         row = db.execute(text('SELECT data FROM preferences WHERE installation_id=:id'), {'id': ident}).first()
-    return Preferences.model_validate_json(row[0]) if row else Preferences()
+    return Preferences.model_validate_json(row[0]) if row else new_installation_preferences()
 
 def visible_items(demo: bool = False):
     stored = published_items()
@@ -71,10 +104,8 @@ def visible_items(demo: bool = False):
     return stored + fixture_items() if demo or not live else live
 
 def ai_relevant(item: dict) -> bool:
-    if item['type'] == 'model' or item['topic'] == 'AI models & APIs':
-        return True
-    return bool(re.search(r'\b(?:AI|LLMs?|models?|agents?|Copilot|GPT|embeddings?|Antigravity)\b',
-                          item['title'] + ' ' + item['summary'], re.IGNORECASE))
+    return developer_ai_relevant(item.get('title', ''), item.get('summary', ''), item.get('technology', ''))
+
 
 @app.get('/')
 def index():
@@ -97,7 +128,7 @@ def get_preferences(x_installation_id: str | None = Header(None)):
     return prefs(installation(x_installation_id))
 
 @app.put('/v1/preferences')
-def put_preferences(body: Preferences, x_installation_id: str | None = Header(None)):
+def put_preferences(body: PreferencesUpdate, x_installation_id: str | None = Header(None)):
     ident = installation(x_installation_id)
     with Session.begin() as db:
         db.execute(text('DELETE FROM preferences WHERE installation_id=:id'), {'id': ident})
@@ -113,24 +144,119 @@ def delete_installation_data(x_installation_id: str | None = Header(None)):
         db.execute(text('DELETE FROM story_engagement WHERE installation_id=:id'), {'id': ident})
     return {'deleted': True}
 
+def add_related_stories(selected: list[dict], published: list[dict], preferences, section: str, target: int = 30) -> list[dict]:
+    """Fill sparse sections with clearly labelled, recent developer stories."""
+    if len(selected) >= target:
+        return selected
+    followed = set(preferences.follows)
+    preferred_topics = set(preferences.topics)
+    if section == 'stack':
+        preferred_topics.update(topic for _, tech, _, topic in SOURCES if tech in followed)
+        preferred_topics.update(item['topic'] for item in selected)
+    elif section == 'ai':
+        preferred_topics.update({'AI models & APIs', 'Cloud infrastructure', 'Data & databases',
+                                 'CI/CD & Developer tools', 'Architecture & strategy'})
+    selected_ids = {item['id'] for item in selected}
+    candidates = []
+    today = datetime.now(timezone.utc).date()
+    for item in published:
+        if item['id'] in selected_ids:
+            continue
+        try:
+            age = (today - date.fromisoformat(item['published_at'][:10])).days
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= age < 90 and item.get('topic') in TOPICS:
+            candidates.append(item)
+    candidates.sort(key=lambda item: (item['topic'] in preferred_topics,
+                                     item.get('published_at') or '',
+                                     importance(item), item['id']), reverse=True)
+    def cves(item):
+        return {(item.get('technology'), value.upper()) for value in re.findall(
+            r'\bCVE-\d{4}-\d{4,}\b', item.get('title', '') + ' ' + item.get('summary', ''), re.I)}
+    seen_cves = set().union(*(cves(item) for item in selected))
+    result = list(selected)
+    for item in candidates:
+        if len(result) >= target:
+            break
+        identifiers = cves(item)
+        if item['id'] in selected_ids or identifiers & seen_cves:
+            continue
+        result.append({**item, 'related_fallback': True})
+        selected_ids.add(item['id'])
+        seen_cves.update(identifiers)
+    return result
+
+
+def merged_personal_feed(published: list[dict], preferences) -> list[dict]:
+    """Followed technologies first, then labelled topic and role matches."""
+    followed = set(preferences.follows)
+    topics = set(preferences.topics)
+    topics.update(*(ROLE_TOPICS.get(role, set()) for role in preferences.roles))
+    def matches_follow(item):
+        return item['technology'] in followed or ('AI models' in followed and item['topic'] == 'AI models & APIs')
+    direct = [item for item in published if matches_follow(item)]
+    related = [item for item in published if not matches_follow(item) and item['topic'] in topics]
+    today = datetime.now(timezone.utc).date()
+    related_ids = {item['id'] for item in related}
+    for item in published:
+        if matches_follow(item) or item['id'] in related_ids:
+            continue
+        if (item.get('intelligence') or {}).get('rule_version') != 'official-status-v2' or importance(item) < 70:
+            continue
+        try:
+            age = (today - date.fromisoformat(item['published_at'][:10])).days
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= age <= 7:
+            related.append(item)
+    def value(item):
+        return (item.get('score') or 0) // 3 + freshness(item, today)
+    direct = diverse_order(direct, value)
+    related = diverse_order(related, value)
+    outages = [item for item in related if (item.get('intelligence') or {}).get('rule_version') == 'official-status-v2' and importance(item) >= 70]
+    outage_ids = {item['id'] for item in outages}
+    ordinary_related = [item for item in related if item['id'] not in outage_ids]
+    return (direct[:5] + [{**item, 'related_fallback': True} for item in outages]
+            + direct[5:] + [{**item, 'related_fallback': True} for item in ordinary_related])
+
+
 @app.get('/v1/feed')
 def feed(section: str = Query('feed', pattern='^(feed|stack|trending|ai)$'), topic: str = '',
          technology: list[str] = Query(default=[]), cursor: int = 0,
          limit: int = Query(100, ge=1, le=100), demo: bool = False,
+         include_related: bool = False,
+         personalized_feed: bool = False,
+         period: str | None = Query(None, pattern='^(latest|week|month)$'),
          x_installation_id: str | None = Header(None)):
     ident = installation(x_installation_id)
-    items = visible_items(demo)
+    all_items = visible_items(demo)
+    items = all_items
     preferences = prefs(ident)
     if section == 'stack':
         follows = set(preferences.follows)
-        items = [i for i in items if i['technology'] in follows
-                 or ('AI models' in follows and i['topic'] == 'AI models & APIs')]
+        items = (merged_personal_feed(items, preferences) if personalized_feed and not topic and not technology else
+                 [i for i in items if i['technology'] in follows
+                  or ('AI models' in follows and i['topic'] == 'AI models & APIs')])
     elif section == 'ai':
-        items = [i for i in items if ai_relevant(i)]
+        today = datetime.now(timezone.utc).date()
+        def recent_ai(item):
+            if item.get('fictional'):
+                return True
+            try:
+                return 0 <= (today - date.fromisoformat(item.get('published_at', '')[:10])).days < 90
+            except (TypeError, ValueError):
+                return False
+        items = [i for i in items if ai_relevant(i) and recent_ai(i)]
+        items = (period_ai(items, period, today, extended=include_related) if period else
+                 diverse_order(items, lambda item: ai_editorial_value(item) + freshness(item, today) + importance(item) // 8))
     elif section == 'trending':
-        items = trending_feed(items, preferences.signals)
+        items = period_trending(items, period, extended=include_related) if period else trending_feed(items, preferences.signals)
     else:
         items = personal_feed(items, preferences, include_all=bool(topic or technology))
+    # An explicit browse filter remains exact, even if it has few matches.
+    if include_related and section in ('feed', 'stack') and not topic and not technology:
+        items = add_related_stories(items, all_items, preferences, section)
     if topic:
         items = [i for i in items if i['topic'] == topic]
     if technology:
@@ -141,7 +267,7 @@ def feed(section: str = Query('feed', pattern='^(feed|stack|trending|ai)$'), top
                  or ('AI models' in selected and i['topic'] == 'AI models & APIs')]
     start = max(cursor, 0)
     end = start + limit
-    return {'items': [item | {'importance': importance(item)} for item in items[start:end]],
+    return {'items': [item | {'importance': importance(item), 'editorial_score': editorial_score(item)} for item in items[start:end]],
             'next_cursor': end if end < len(items) else None,
             'snapshot': 'ranked-v2', 'fictional': all(i['fictional'] for i in items)}
 
@@ -165,22 +291,51 @@ def update_engagement(event_id: str, body: EngagementUpdate,
     if not any(item['id'] == event_id for item in published_items()):
         raise HTTPException(404, 'Published event not found')
     stamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
-    column = {'seen': 'seen_at', 'read': 'read_at', 'dismissed': 'dismissed_at'}[body.state]
+    queries = {
+        'seen': 'UPDATE story_engagement SET seen_at=COALESCE(seen_at,:stamp),updated_at=:stamp WHERE installation_id=:id AND event_id=:event',
+        'read': 'UPDATE story_engagement SET read_at=COALESCE(read_at,:stamp),updated_at=:stamp WHERE installation_id=:id AND event_id=:event',
+        'dismissed': 'UPDATE story_engagement SET dismissed_at=COALESCE(dismissed_at,:stamp),updated_at=:stamp WHERE installation_id=:id AND event_id=:event',
+    }
     with Session.begin() as db:
         db.execute(text('INSERT INTO story_engagement (installation_id,event_id,updated_at) '
                         'VALUES (:id,:event,:stamp) ON CONFLICT(installation_id,event_id) DO NOTHING'),
                    {'id': ident, 'event': event_id, 'stamp': stamp})
-        db.execute(text(f'UPDATE story_engagement SET {column}=COALESCE({column},:stamp),updated_at=:stamp '
-                        'WHERE installation_id=:id AND event_id=:event'),
-                   {'id': ident, 'event': event_id, 'stamp': stamp})
+        db.execute(text(queries[body.state]), {'id': ident, 'event': event_id, 'stamp': stamp})
     return {'event_id': event_id, 'state': body.state}
 
+def story_matches_query(item: dict, query: str) -> bool:
+    terms = query.casefold().strip().split()
+    text = ' '.join(str(item.get(field) or '') for field in ('title', 'summary', 'technology')).casefold()
+    return bool(terms) and all(
+        bool(re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', text))
+        if len(term) <= 2 and term.isalnum() else term in text
+        for term in terms
+    )
+
+
+@app.get('/v1/explore')
+def explore_most_covered_technologies():
+    """Count the same published-story matches that a technology search returns."""
+    items = [item for item in visible_items() if not item.get('fictional')]
+    groups = [{'technology': name, 'story_count': sum(story_matches_query(item, name) for item in items)}
+              for name in TECHNOLOGIES]
+    groups = [group for group in groups if group['story_count']]
+    groups.sort(key=lambda item: (-item['story_count'], item['technology'].casefold()))
+    return {'technologies': groups[:8]}
+
+
 @app.get('/v1/search')
-def search(q: str = ''):
-    q = q.casefold().strip()
+def search(q: str = Query('', max_length=100), technology: str = Query('', max_length=100)):
+    # Keep old app versions consistent: their technology taps use this parameter.
+    query = technology if technology in TECHNOLOGIES else ('' if technology else q)
+    query = query.casefold().strip()
     items = visible_items()
-    return {'stories': [i for i in items if q and q in (' '.join([i['title'], i['summary'], i['technology']])).casefold()],
-            'technologies': [t for t in TECHNOLOGIES if q and q in t.casefold()], 'fictional': all(i['fictional'] for i in items)}
+    stories = [item for item in items if story_matches_query(item, query)]
+    stories.sort(key=lambda item: (bool(query) and query in item['title'].casefold(),
+                                   bool(query) and query in item['technology'].casefold(),
+                                   item.get('published_at') or ''), reverse=True)
+    return {'stories': stories, 'technologies': [t for t in TECHNOLOGIES if query and query in t.casefold()],
+            'fictional': all(i['fictional'] for i in items)}
 
 @app.get('/v1/events/{event_id}')
 def get_event(event_id: str):
@@ -247,6 +402,11 @@ def admin_review_queue(x_admin_token: str | None = Header(None)):
 def admin_attention(x_admin_token: str | None = Header(None)):
     admin_guard(x_admin_token)
     return {'items': attention_queue()}
+
+@app.get('/admin/pipeline-health')
+def admin_pipeline_health(x_admin_token: str | None = Header(None)):
+    admin_guard(x_admin_token)
+    return pipeline_health()
 
 @app.get('/admin/review/{brief_id}')
 def admin_review_detail(brief_id: str, x_admin_token: str | None = Header(None)):

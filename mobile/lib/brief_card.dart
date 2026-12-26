@@ -28,9 +28,22 @@ class BriefCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 const SizedBox(height: 3),
-                Text(value, style: const TextStyle(fontSize: 13, color: muted, height: 1.4)),
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: muted,
+                    height: 1.4,
+                  ),
+                ),
               ],
             ),
           ),
@@ -48,30 +61,63 @@ class BriefCard extends StatelessWidget {
       builder: (sheetContext) => SafeArea(
         top: false,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * .85),
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * .85,
+          ),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Impact & next steps', style: TextStyle(fontFamily: 'serif', fontSize: 28, color: ink)),
+                const Text(
+                  'Impact & next steps',
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 28,
+                    color: ink,
+                  ),
+                ),
                 const SizedBox(height: 5),
-                const Text('A practical readout for this briefing.', style: TextStyle(color: muted)),
+                const Text(
+                  'A practical readout for this briefing.',
+                  style: TextStyle(color: muted),
+                ),
                 const SizedBox(height: 14),
                 const Divider(),
-                detail(Icons.info_outline, 'Why it matters', item['why_it_matters']?.toString() ?? ''),
+                detail(
+                  Icons.info_outline,
+                  'Why it matters',
+                  item['why_it_matters']?.toString() ?? '',
+                ),
                 const Divider(),
-                detail(Icons.check_box_outlined, 'What to check', item['next_action']?.toString() ?? ''),
-                if (isStack) ...[
+                detail(
+                  Icons.check_box_outlined,
+                  'What to check',
+                  item['next_action']?.toString() ?? '',
+                ),
+                if (isStack && item['search_result'] != true) ...[
                   const Divider(),
-                  detail(Icons.person_outline, "Why you're seeing this", isFollowed
-                      ? 'You follow ${item['technology']}. Your installed version and configuration are unknown.'
-                      : 'Matches AI models. Your installed version and configuration are unknown.'),
+                  detail(
+                    Icons.person_outline,
+                    "Why you're seeing this",
+                    item['related_fallback'] == true
+                        ? 'Related developer news; this technology may not be in your stack.'
+                        : isFollowed
+                        ? 'You follow ${item['technology']}. Your installed version and configuration are unknown.'
+                        : 'Matches AI models. Your installed version and configuration are unknown.',
+                  ),
                 ],
                 if ((item['source_label']?.toString() ?? '').isNotEmpty) ...[
                   const Divider(),
-                  Text('Source: ${item['source_label']}', style: const TextStyle(color: clay, fontSize: 12, fontWeight: FontWeight.w700)),
+                  Text(
+                    'Source: ${item['source_label']}',
+                    style: const TextStyle(
+                      color: clay,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ],
                 const SizedBox(height: 17),
                 SizedBox(
@@ -90,18 +136,29 @@ class BriefCard extends StatelessWidget {
     );
   }
 
-  Widget mediaIcon(IconData icon, String label, VoidCallback action) => Semantics(
+  Widget mediaIcon(
+    String icon,
+    String label,
+    VoidCallback action, {
+    bool selected = false,
+  }) => Semantics(
     button: true,
     label: label,
     child: Material(
-      color: const Color(0xF8FFFDF9),
+      color: selected ? const Color(0xFFF8E7DC) : const Color(0xF8FFFDF9),
       borderRadius: BorderRadius.circular(8),
       elevation: 2,
       shadowColor: const Color(0x40352214),
       child: InkWell(
         onTap: action,
         borderRadius: BorderRadius.circular(8),
-        child: SizedBox(width: 36, height: 36, child: Icon(icon, size: 19, color: ink)),
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: Center(
+            child: WebIcon(icon, size: 19, color: selected ? clay : ink),
+          ),
+        ),
       ),
     ),
   );
@@ -110,8 +167,14 @@ class BriefCard extends StatelessWidget {
     if (item['source_url'] == null) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(color: const Color(0xD95D5047), borderRadius: BorderRadius.circular(6)),
-        child: const Text('Sample only', style: TextStyle(color: Colors.white, fontSize: 10)),
+        decoration: BoxDecoration(
+          color: const Color(0xD95D5047),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: const Text(
+          'Sample only',
+          style: TextStyle(color: Colors.white, fontSize: 10),
+        ),
       );
     }
     return ConstrainedBox(
@@ -138,9 +201,28 @@ class BriefCard extends StatelessWidget {
                   source,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Color(0xCC9F3A1C), fontSize: 8, height: 1.05),
+                  style: const TextStyle(
+                    color: Color(0xCC9F3A1C),
+                    fontSize: 8,
+                    height: 1.05,
+                  ),
                 ),
-                const Text('Read source ↗', style: TextStyle(color: Color(0xFF9F3A1C), fontSize: 9, fontWeight: FontWeight.w700, height: 1.05)),
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Read source',
+                      style: TextStyle(
+                        color: Color(0xFF9F3A1C),
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        height: 1.05,
+                      ),
+                    ),
+                    SizedBox(width: 2),
+                    Icon(Icons.north_east, size: 9, color: Color(0xFF9F3A1C)),
+                  ],
+                ),
               ],
             ),
           ),
@@ -165,7 +247,14 @@ class BriefCard extends StatelessWidget {
         children: [
           Icon(Icons.info_outline, size: 15, color: clay),
           SizedBox(width: 4),
-          Text('Impact & actions', style: TextStyle(color: clay, fontSize: 10, fontWeight: FontWeight.w700)),
+          Text(
+            'Impact & actions',
+            style: TextStyle(
+              color: clay,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ],
       ),
     ),
@@ -175,10 +264,18 @@ class BriefCard extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, size) {
       final fictional = item['fictional'] == true;
-      final source = fictional ? 'Fictional example' : item['source_label']?.toString() ?? 'Official source';
-      final kind = item['importance'] == 110 ? 'Breaking' : item['type']?.toString() ?? 'Update';
-      final typeLabel = kind.isEmpty ? 'Update' : '${kind[0].toUpperCase()}${kind.substring(1)}';
-      final artHeight = ((size.maxWidth - 12) / 1.82).clamp(82.0, size.maxHeight * .43).toDouble();
+      final source = fictional
+          ? 'Fictional example'
+          : item['source_label']?.toString() ?? 'Official source';
+      final kind = item['importance'] == 110
+          ? 'Breaking'
+          : item['type']?.toString() ?? 'Update';
+      final typeLabel = kind.isEmpty
+          ? 'Update'
+          : '${kind[0].toUpperCase()}${kind.substring(1)}';
+      final artHeight = ((size.maxWidth - 12) / 2.5)
+          .clamp(82.0, (size.maxHeight * .30).clamp(82.0, 145.0))
+          .toDouble();
       final small = size.maxHeight < 470;
       return Container(
         padding: const EdgeInsets.all(6),
@@ -190,7 +287,13 @@ class BriefCard extends StatelessWidget {
           ),
           border: Border.all(color: const Color(0xFFEAE0D9)),
           borderRadius: BorderRadius.circular(13),
-          boxShadow: const [BoxShadow(color: Color(0x1351351C), blurRadius: 20, offset: Offset(0, 5))],
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x1351351C),
+              blurRadius: 20,
+              offset: Offset(0, 5),
+            ),
+          ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -207,18 +310,17 @@ class BriefCard extends StatelessWidget {
                     briefingImage(item),
                     Positioned(
                       top: 7,
-                      left: 7,
-                      child: sourceButton(source),
-                    ),
-                    Positioned(
-                      top: 7,
                       right: 7,
                       child: Row(
                         children: [
-                          mediaIcon(saved ? Icons.bookmark : Icons.bookmark_outline,
-                              saved ? 'Remove saved briefing' : 'Save briefing', onSave),
+                          mediaIcon(
+                            'saved',
+                            saved ? 'Remove saved briefing' : 'Save briefing',
+                            onSave,
+                            selected: saved,
+                          ),
                           const SizedBox(width: 5),
-                          mediaIcon(Icons.ios_share_outlined, 'Share briefing', onShare),
+                          mediaIcon('share', 'Share briefing', onShare),
                         ],
                       ),
                     ),
@@ -239,58 +341,119 @@ class BriefCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 5,
-                          runSpacing: 5,
-                          children: [
-                            impactButton(context),
-                            Container(
-                              height: 25,
-                              padding: const EdgeInsets.symmetric(horizontal: 7),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(color: const Color(0xFFF8E7DC), borderRadius: BorderRadius.circular(7)),
-                              child: Text(
-                                fictional ? '$typeLabel · sample' : typeLabel,
-                                style: const TextStyle(color: clay, fontSize: 10, fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                            if (isStack)
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              impactButton(context),
+                              const SizedBox(width: 5),
                               Container(
                                 height: 25,
-                                padding: const EdgeInsets.symmetric(horizontal: 7),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                ),
                                 alignment: Alignment.center,
-                                decoration: BoxDecoration(color: const Color(0xFFF5ECE5), borderRadius: BorderRadius.circular(7)),
-                                child: Text(isFollowed ? 'You follow ${item['technology']}' : 'Matches AI models',
-                                    style: const TextStyle(color: Color(0xFF654536), fontSize: 10, fontWeight: FontWeight.w700)),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF8E7DC),
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  fictional ? '$typeLabel · sample' : typeLabel,
+                                  style: const TextStyle(
+                                    color: clay,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
-                          ],
+                              if (item['search_result'] == true) ...[
+                                const SizedBox(width: 5),
+                                const Text(
+                                  'Search result',
+                                  style: TextStyle(color: muted, fontSize: 10),
+                                ),
+                              ] else if (item['latest_fallback'] == true ||
+                                  item['related_fallback'] == true) ...[
+                                const SizedBox(width: 5),
+                                Text(
+                                  "${item['related_fallback'] == true ? 'Related news' : 'Earlier'} · ${(item['published_at']?.toString() ?? '').split('T').first}",
+                                  style: const TextStyle(
+                                    color: muted,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                              if (isStack &&
+                                  item['related_fallback'] != true &&
+                                  item['search_result'] != true)
+                                const SizedBox(width: 5),
+                              if (isStack &&
+                                  item['related_fallback'] != true &&
+                                  item['search_result'] != true)
+                                Container(
+                                  height: 25,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                  ),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF5ECE5),
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    isFollowed
+                                        ? 'You follow ${item['technology']}'
+                                        : 'Matches AI models',
+                                    style: const TextStyle(
+                                      color: Color(0xFF654536),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 5),
                         Text(
                           item['title']?.toString() ?? '',
                           style: TextStyle(
                             fontFamily: 'serif',
-                            fontSize: small ? 22 : 27,
+                            fontSize: small ? 22 : 25,
+                            fontWeight: FontWeight.w700,
                             height: 1.04,
-                            letterSpacing: -.3,
+                            letterSpacing: -.5,
                             color: ink,
                           ),
                         ),
                         if (fictional) ...[
                           const SizedBox(height: 3),
-                          const Text('Illustrative example — not a live notice.', style: TextStyle(color: muted, fontSize: 11)),
+                          const Text(
+                            'Illustrative example — not a live notice.',
+                            style: TextStyle(color: muted, fontSize: 11),
+                          ),
                         ],
                         const SizedBox(height: 6),
                         Text(
                           item['summary']?.toString() ?? '',
-                          style: TextStyle(fontSize: small ? 12.5 : 14, height: 1.32, color: const Color(0xFF3D3834)),
+                          style: TextStyle(
+                            fontSize: small ? 12.5 : 14,
+                            height: 1.32,
+                            color: const Color(0xFF3D3834),
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
               ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 8, 0, 3),
+              child: sourceButton(source),
             ),
           ],
         ),

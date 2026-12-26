@@ -18,6 +18,72 @@ TECH_BY_ECOSYSTEM = {
 }
 
 
+def parse_apache_security(html: str, limit: int = 200) -> list[Entry]:
+    """Extract individual Apache HTTP Server advisories, retaining only explicit release dates."""
+    soup = BeautifulSoup(html, 'html.parser')
+    items = []
+    for heading in soup.select('dt > h3[id^="CVE-"]'):
+        cve = heading.get('id', '')
+        detail = heading.parent.find_next_sibling('dd')
+        name = heading.find('name')
+        if not re.fullmatch(r'CVE-\d{4}-\d{4,}', cve) or not detail or not name:
+            continue
+        dates = []
+        for row in detail.select('tr'):
+            label, value = row.select_one('.cve-header'), row.select_one('.cve-value')
+            if not label or not value or not re.search(r'\breleased\b', label.get_text(' ', strip=True), re.I):
+                continue
+            date = value.get_text(' ', strip=True)
+            try:
+                if re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+                    dates.append(datetime.fromisoformat(date).date().isoformat())
+            except ValueError:
+                pass
+        published = max(dates) if dates else None
+        title = f"Apache HTTP Server {cve}: {clean(name.get_text(' ', strip=True))}"
+        url = f'https://httpd.apache.org/security/vulnerabilities_24.html#{cve}'
+        items.append(Entry(cve, title[:500], url, clean(str(detail))[:4000], published,
+                           'security', score(title, 'security', published), 'Apache HTTP Server'))
+    if not items:
+        raise ValueError('Apache security page has no recognizable CVE advisories')
+    items.sort(key=lambda entry: entry.published_at or '', reverse=True)
+    return items[:limit]
+
+
+def parse_nginx_security_news(html: str, limit: int = 12) -> list[Entry]:
+    """Extract dated, CVE-bearing notices from nginx's official news page."""
+    soup = BeautifulSoup(html, 'html.parser')
+    entries = []
+    seen = set()
+    for row in soup.select('tr'):
+        date_cell = row.select_one('td.date')
+        content = row.find_all('td')
+        if date_cell is None or len(content) < 2:
+            continue
+        date = date_cell.get_text(' ', strip=True)
+        anchor = date_cell.find('a', attrs={'name': date})
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date) or not anchor or date in seen:
+            continue
+        try:
+            datetime.fromisoformat(date)
+        except ValueError:
+            continue
+        excerpt = clean(str(content[-1]))
+        if not re.search(r'\bCVE-\d{4}-\d{4,}\b', excerpt, re.I):
+            continue
+        versions = list(dict.fromkeys(re.findall(r'\bnginx-(\d+(?:\.\d+)+)\b', excerpt, re.I)))
+        title = ('NGINX security update: ' + ' and '.join(versions[:2])) if versions else f'NGINX security update: {date}'
+        url = canonical_url(f'https://nginx.org/news.html#{date}', 'https://nginx.org/news.html')
+        entries.append(Entry(date, title[:500], url, excerpt[:4000], date, 'security',
+                             score(title, 'security', date), 'NGINX'))
+        seen.add(date)
+        if len(entries) >= limit:
+            break
+    if not entries:
+        raise ValueError('NGINX news page has no dated security notices')
+    return entries
+
+
 def parse_anthropic_news(html: str, limit: int = 8) -> list[Entry]:
     soup = BeautifulSoup(html, 'html.parser')
     items, seen = [], set()
@@ -47,6 +113,8 @@ def article_excerpt(html: str, source_id: str) -> tuple[str, str | None]:
     body = soup.find('article') if source_id.startswith('anthropic-') else soup.find('main')
     if body is None:
         raise ValueError('article body missing')
+    heading = body.find('h1')
+    heading_text = heading.get_text(' ', strip=True) if heading else ''
     for element in body.select('script,style,nav,footer,aside,header'):
         element.decompose()
     parts = []
@@ -58,6 +126,16 @@ def article_excerpt(html: str, source_id: str) -> tuple[str, str | None]:
             parts.append(value)
         if sum(map(len, parts)) >= 3900:
             break
+    if source_id == 'kubernetes-blog':
+        match = re.search(r'\(([A-Za-z][A-Za-z0-9_-]{3,})\)', heading_text)
+        if match and match.group(1).casefold() not in {'alpha', 'beta', 'stable', 'preview'}:
+            anchor = match.group(1).casefold()
+            first_relevant = next((i for i, part in enumerate(parts) if anchor in part.casefold()), None)
+            if first_relevant is not None:
+                parts = parts[first_relevant:]
+                sentences = re.split(r'(?<=[.!?])\s+', parts[0])
+                first_sentence = next((i for i, sentence in enumerate(sentences) if anchor in sentence.casefold()), 0)
+                parts[0] = ' '.join(sentences[first_sentence:])
     excerpt = ' '.join(parts)[:4000]
     if len(excerpt) < 80:
         raise ValueError('article has too little source text')
@@ -71,7 +149,7 @@ def article_excerpt(html: str, source_id: str) -> tuple[str, str | None]:
     return excerpt, date
 
 
-def parse_github_advisories(raw: str, limit: int = 12) -> list[Entry]:
+def parse_github_advisories(raw: str, limit: int = 12, technology_override: str | None = None) -> list[Entry]:
     data = json.loads(raw)
     if not isinstance(data, list):
         raise ValueError('GitHub advisories response is not a list')
@@ -86,14 +164,18 @@ def parse_github_advisories(raw: str, limit: int = 12) -> list[Entry]:
         vulnerabilities = advisory.get('vulnerabilities') or []
         first = next((v for v in vulnerabilities if isinstance(v, dict) and v.get('package')), {})
         package = first.get('package') or {}
-        technology = TECH_BY_ECOSYSTEM.get(package.get('ecosystem'), 'Security advisories')
+        technology = technology_override or TECH_BY_ECOSYSTEM.get(package.get('ecosystem'), 'Security advisories')
         details = []
         if package.get('name'):
             details.append(f"Package: {package['name']} ({package.get('ecosystem', 'unknown')}).")
         if first.get('vulnerable_version_range'):
             details.append(f"Affected versions: {first['vulnerable_version_range']}.")
         if first.get('first_patched_version'):
-            details.append(f"First patched version: {first['first_patched_version']}.")
+            patched = first['first_patched_version']
+            if isinstance(patched, dict):
+                patched = patched.get('identifier')
+            if patched:
+                details.append(f"First patched version: {patched}.")
         description = clean(advisory.get('description', ''))
         excerpt = f"{title}. {' '.join(details)} {description}".strip()[:4000]
         published = advisory.get('published_at')
@@ -120,6 +202,10 @@ def parse_kernel_releases(xml: str, limit: int = 8) -> list[Entry]:
         if not url:
             continue
         title = clean(item.get('title', ''))
+        match_title = re.fullmatch(r'(\d+(?:\.\d+){2,3}):\s*(stable|longterm|mainline)', title, re.I)
+        if not match_title:
+            continue
+        title = f"Linux {match_title.group(1)} {match_title.group(2).lower()} update"
         excerpt = clean(summary)
         if not title or not excerpt:
             continue
@@ -134,6 +220,38 @@ def parse_kernel_releases(xml: str, limit: int = 8) -> list[Entry]:
     if not entries:
         raise ValueError('kernel feed has no official changelog links')
     return entries
+
+
+def kernel_changelog_excerpt(raw: str) -> str:
+    """Retain actual commit descriptions as examples, not a release-wide assessment."""
+    sections = re.split(r'(?m)^commit [0-9a-f]{40}\s*$', raw)
+    selected = []
+    for section in sections[1:]:
+        lines = section.splitlines()
+        content = [line.strip() for line in lines if line.startswith('    ') and line.strip()]
+        if not content:
+            continue
+        subject = content[0]
+        if re.fullmatch(r'Linux \d+(?:\.\d+){2,3}', subject, re.I):
+            continue
+        details = []
+        for line in content[1:]:
+            if re.match(r'(?i)^(?:signed-off-by|reviewed-by|tested-by|acked-by|reported-by|'
+                        r'fixes|link|cc|commit|upstream commit|\[ upstream)', line):
+                continue
+            details.append(line)
+        paragraph = re.sub(r'\s+', ' ', ' '.join(details)).strip()
+        if len(subject) < 12 or len(paragraph) < 45:
+            continue
+        part = f'{subject}. {paragraph}'
+        if sum(map(len, selected)) + len(part) > 3600:
+            break
+        selected.append(part)
+        if len(selected) >= 4:
+            break
+    if not selected:
+        raise ValueError('kernel changelog has no substantive commit descriptions')
+    return 'Examples from the official changelog, not an exhaustive list: ' + ' '.join(selected)
 
 
 def parse_kafka_blog(html: str, limit: int = 8) -> list[Entry]:

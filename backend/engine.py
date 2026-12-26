@@ -7,23 +7,41 @@ import json
 import os
 import re
 
+import httpx
 from sqlalchemy import text
 from backend.db import Session, engine
-from backend.briefing_copy import validate_briefing_copy
+from backend.briefing_copy import (MAX_TITLE_WORDS, MIN_SUMMARY_WORDS, enforce_summary_word_minimum,
+                                   summary_word_count, validate_briefing_copy)
 from backend.intelligence import analyze, verify, configured as intelligence_configured, eligible as intelligence_eligible, AnalysisError
-from backend.ai_budget import PROMPT_VERSION, VERIFY_VERSION, BudgetUnavailable, reserve as reserve_ai, settle as settle_ai
+from backend.ai_budget import PROMPT_VERSION, VERIFY_VERSION, BudgetUnavailable, key_rejected, reserve as reserve_ai, settle as settle_ai
 from backend.publication_policy import routine_auto_publishable, needs_second_check, verified_auto_publishable
 from backend.publication_policy import RISK_WORDS
-from backend.fetcher import fetch_html
+from backend.fetcher import ResponseTooLarge, fetch_html
 from backend.python_source import discover_releases, parse_release
 from backend.rss_source import (SOURCES, ENTRY_HOSTS, DISABLED_BY_DEFAULT, SOURCE_ADAPTERS,
-                                ARTICLE_FEEDS, RELEASE_FEEDS, Entry, parse_feed)
+                                ARTICLE_FEEDS, RELEASE_FEEDS, Entry, parse_feed, score as source_score)
 from backend.special_sources import (parse_anthropic_news, article_excerpt,
-                                     parse_github_advisories, parse_kernel_releases,
-                                     parse_kafka_blog, parse_mysql_tags)
+                                     parse_github_advisories, parse_kernel_releases, kernel_changelog_excerpt,
+                                     parse_kafka_blog, parse_mysql_tags, parse_nginx_security_news,
+                                     parse_apache_security)
 from backend.service_health import service_snapshot
+from backend.auto_pipeline import intake_lane, same_story_text, stable_lead
+from backend.ai_editorial import developer_ai_relevant, noteworthy_ai_update
+from backend.incident_ranking import assess_incident
 
 FIXTURE_DIR = Path(__file__).parents[1] / 'fixtures' / 'python_source'
+
+
+OVERSIZED = 'source response too large'
+# However often a publisher edits a page, one story cannot drain the AI budget.
+MAX_AI_REVISIONS_PER_DAY = 3
+
+
+def ai_error_category(error: Exception) -> str:
+    """Keep actionable status without persisting provider responses or credentials."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f'HTTPStatusError:{error.response.status_code}'
+    return str(error) if isinstance(error, AnalysisError) else type(error).__name__
 
 
 def now() -> str:
@@ -36,6 +54,171 @@ def later(seconds: int) -> str:
 
 def uid() -> str:
     return uuid4().hex
+
+
+def automated_pipeline() -> bool:
+    return os.getenv('AUTOMATED_PIPELINE') == '1'
+
+
+def pipeline_event(db, revision_id: str | None, level: str, reason: str):
+    db.execute(text('INSERT INTO pipeline_events (id,revision_id,level,reason,created_at) '
+                    'VALUES (:id,:revision,:level,:reason,:stamp)'),
+               {'id': uid(), 'revision': revision_id, 'level': level,
+                'reason': reason[:300], 'stamp': now()})
+    if level == 'warning':
+        print(f'Pipeline attention: {reason[:200]} (revision {revision_id})', flush=True)
+
+
+def source_only_headline(source_title: str, technology: str) -> str:
+    """Make a short, source-derived card headline without adding a claim."""
+    title = re.sub(r'\s+', ' ', source_title).strip()
+    if len(title) <= 55:
+        return title
+    cve = re.search(r'\bCVE-\d{4}-\d{4,}\b', title, re.I)
+    if cve:
+        flaw = re.search(r'\b(buffer overflow|redaction bypass|server-side request forgery|input sanitization|query injection|command injection)\b', title, re.I)
+        product = title.rsplit(' in ', 1)[-1].strip(' .') if ' in ' in title else technology
+        if flaw:
+            issue = 'SSRF' if flaw.group().lower() == 'server-side request forgery' else flaw.group().lower()
+            shorter_product = re.sub(r'^(?:Amazon|AWS)\s+', '', product)
+            for name in (product, shorter_product, technology):
+                candidate = f'{name} {issue} ({cve.group().upper()})'
+                if len(candidate) <= 55:
+                    return candidate
+        candidate = f'{technology} security advisory ({cve.group().upper()})'
+        if len(candidate) <= 55:
+            return candidate
+        return cve.group().upper()
+    # Keep only complete words from the official heading. The source summary
+    # below supplies the context omitted by the short display label.
+    prefix = title[:54].rsplit(' ', 1)[0].rstrip(' ,:;-')
+    return (prefix or title[:54]).rstrip() + '…'
+
+
+def source_only_fallback(revision_id: str, reason: str) -> str:
+    """Publish a concise source-derived headline and complete source sentences."""
+    with Session.begin() as db:
+        row = db.execute(text("SELECT b.id,b.status,b.source_label,b.intelligence_json,r.source_id,r.technology,r.version,r.release_type,r.published_at,r.latest_hash,"
+                              "v.content_hash,v.raw_text,f.description FROM tech_briefs b "
+                              "JOIN technology_releases r ON r.id=b.release_id "
+                              "JOIN release_revisions v ON v.id=b.revision_id "
+                              "JOIN release_facts f ON f.revision_id=b.revision_id "
+                              "WHERE b.revision_id=:revision AND NOT EXISTS "
+                              "(SELECT 1 FROM review_audit a WHERE a.brief_id=b.id) LIMIT 1"),
+                         {'revision': revision_id}).mappings().first()
+        if not row or row['status'] not in ('needs_edit', 'review_required'):
+            return 'unchanged'
+        if row['latest_hash'] != row['content_hash']:
+            db.execute(text("UPDATE tech_briefs SET status='superseded',updated_at=:stamp WHERE id=:id"),
+                       {'stamp': now(), 'id': row['id']})
+            pipeline_event(db, revision_id, 'info', 'outdated revision superseded')
+            return 'superseded'
+        if row['source_id'] == 'linux-releases':
+            # A changelog is a set of individual technical commits, not a
+            # readable release summary. Preserve the existing published copy
+            # until a source-backed editorial draft is ready.
+            db.execute(text("UPDATE tech_briefs SET status='not_published',updated_at=:stamp WHERE id=:id"),
+                       {'stamp': now(), 'id': row['id']})
+            pipeline_event(db, revision_id, 'warning', 'not published: insufficient source-backed summary; kernel changelog needs a readable draft; ' + reason)
+            return 'not_published'
+        source_title = (f"Python {row['version']} {'security release' if row['release_type'] == 'security' else 'release'}"
+                        if row['source_id'] == 'python-downloads' else row['raw_text'].split('\n', 1)[0].strip())
+        title = source_title if row['release_type'] == 'incident' else source_only_headline(source_title, row['technology'])
+        if enforce_summary_word_minimum() and (title.endswith(('…', '...')) or summary_word_count(title) > MAX_TITLE_WORDS):
+            db.execute(text("UPDATE tech_briefs SET status='not_published',updated_at=:stamp WHERE id=:id"),
+                       {'stamp': now(), 'id': row['id']})
+            pipeline_event(db, revision_id, 'warning', 'not published: insufficient source-backed summary; headline needs a complete concise rewrite; ' + reason)
+            return 'not_published'
+        source_text = row['description']
+        if row['source_id'] == 'aws-security':
+            source_text = re.sub(r'^Bulletin ID:.*?Publication Date:\s*\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}\s*(?:AM|PM)\s*[A-Z]{2,4}\s*', '', source_text, flags=re.I)
+            sentences = re.split(r'(?<=[.!?])\s+', source_text)
+            first_issue = next((index for index, sentence in enumerate(sentences) if re.search(r'\bCVE-\d{4}-\d{4,}\b', sentence, re.I)), None)
+            if first_issue is not None:
+                source_text = ' '.join(sentences[first_issue:])
+        summary = source_summary(source_text, max_chars=510)
+        # Avoid invented, truncated or misleading claims, and avoid publishing stale items.
+        try:
+            age = (datetime.now(timezone.utc).date() - datetime.fromisoformat(row['published_at'][:10]).date()).days
+        except (TypeError, ValueError):
+            age = -1
+        if 0 <= age <= 7 and (not 130 <= len(summary) <= 510 or
+                               (enforce_summary_word_minimum() and summary_word_count(summary) < MIN_SUMMARY_WORDS)):
+            db.execute(text("UPDATE tech_briefs SET status='not_published',updated_at=:stamp WHERE id=:id"),
+                       {'stamp': now(), 'id': row['id']})
+            pipeline_event(db, revision_id, 'warning', 'not published: insufficient source-backed summary; ' + reason)
+            return 'not_published'
+        valid = (0 <= age <= 7 and 1 <= len(title) <= (110 if row['release_type'] == 'incident' else 55) and 130 <= len(summary) <= 510
+                 and (not enforce_summary_word_minimum() or summary_word_count(summary) >= MIN_SUMMARY_WORDS)
+                 and summary in row['description'] and '\n' not in title and '\n' not in summary)
+        if valid:
+            prior = json.loads(row['intelligence_json']) if row['intelligence_json'] else {}
+            analysis = ({**prior, 'source_only': True, 'reason': reason} if prior.get('rule_version') in ('official-status-v1', 'official-status-v2')
+                        else {'rule_version': 'source-only-v1', 'reason': reason})
+            db.execute(text("UPDATE tech_briefs SET title=:title,summary=:summary,why_it_matters=:why,"
+                            "next_action=:action,source_label=:label,intelligence_json=:analysis,status='published',updated_at=:stamp WHERE id=:id"),
+                       {'title': title, 'summary': summary,
+                        'why': 'Source update; impact has not been independently assessed.',
+                        'action': 'Read the original source for details.',
+                        'label': 'Source only · ' + row['source_label'],
+                        'analysis': json.dumps(analysis),
+                        'stamp': now(), 'id': row['id']})
+            db.execute(text("UPDATE tech_briefs SET status='superseded',updated_at=:stamp "
+                            "WHERE release_id=(SELECT release_id FROM tech_briefs WHERE id=:id) AND id<>:id AND status='published'"),
+                       {'stamp': now(), 'id': row['id']})
+            pipeline_event(db, revision_id, 'warning', 'source-only fallback: ' + reason)
+            return 'published'
+        db.execute(text("UPDATE tech_briefs SET status='not_published',updated_at=:stamp WHERE id=:id"),
+                   {'stamp': now(), 'id': row['id']})
+        pipeline_event(db, revision_id, 'warning', 'not published: insufficient source-backed summary; ' + reason)
+        return 'not_published'
+
+
+def expire_pipeline_drafts(limit: int = 100) -> int:
+    """Bound unattended draft wait; cancel queued AI work after fallback."""
+    if not automated_pipeline():
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec='seconds')
+    with Session() as db:
+        revisions = [r[0] for r in db.execute(text("SELECT b.revision_id FROM tech_briefs b "
+                     "WHERE b.status IN ('needs_edit','review_required') AND b.created_at<=:cutoff "
+                     "AND NOT EXISTS (SELECT 1 FROM review_audit a WHERE a.brief_id=b.id) "
+                     "AND NOT EXISTS (SELECT 1 FROM processing_jobs j WHERE j.status IN ('pending','processing') "
+                     "AND j.updated_at>:cutoff AND j.kind IN ('analyze-brief','verify-brief') "
+                     "AND j.idempotency_key LIKE '%' || b.revision_id || '%') "
+                     "ORDER BY created_at LIMIT :limit"), {'cutoff': cutoff, 'limit': limit})]
+    for revision in revisions:
+        source_only_fallback(revision, 'processing exceeded 30-minute wait')
+        with Session.begin() as db:
+            db.execute(text("UPDATE processing_jobs SET status='cancelled',lease_until=NULL,updated_at=:stamp,"
+                            "last_error='draft resolved by timeout' WHERE status='pending' "
+                            "AND kind IN ('analyze-brief','verify-brief') AND idempotency_key LIKE :key"),
+                       {'stamp': now(), 'key': '%' + revision + '%'})
+    with Session.begin() as db:
+        older = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec='seconds')
+        db.execute(text('DELETE FROM pipeline_events WHERE created_at<:older'), {'older': older})
+    return len(revisions)
+
+
+def pipeline_health() -> dict:
+    """Operational counters; warning events are operator alerts, not reader claims."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec='seconds')
+    with Session() as db:
+        jobs = rows(db.execute(text("SELECT kind,status,count(*) AS count,min(created_at) AS oldest "
+                                   "FROM processing_jobs WHERE status IN ('pending','processing','failed') "
+                                   "GROUP BY kind,status ORDER BY kind,status")))
+        drafts = rows(db.execute(text("SELECT status,count(*) AS count,min(created_at) AS oldest "
+                                     "FROM tech_briefs WHERE status IN ('needs_edit','review_required') GROUP BY status")))
+        events = rows(db.execute(text('SELECT level,reason,count(*) AS count FROM pipeline_events '
+                                     'WHERE created_at>=:cutoff GROUP BY level,reason ORDER BY count(*) DESC'),
+                                 {'cutoff': cutoff}))
+        warnings = rows(db.execute(text("SELECT e.created_at,e.reason,r.technology,r.canonical_url "
+                                       "FROM pipeline_events e LEFT JOIN release_revisions v ON v.id=e.revision_id "
+                                       "LEFT JOIN technology_releases r ON r.id=v.release_id "
+                                       "WHERE e.level='warning' AND e.created_at>=:cutoff "
+                                       "ORDER BY e.created_at DESC LIMIT 50"), {'cutoff': cutoff}))
+    return {'checked_at': now(), 'automated_pipeline': automated_pipeline(), 'jobs': jobs,
+            'drafts': drafts, 'events_last_24h': events, 'alerts_last_24h': warnings}
 
 
 def rows(result):
@@ -56,7 +239,7 @@ def seed_rss_sources():
     stamp = now()
     with Session.begin() as db:
         for source_id, technology, url, _topic in SOURCES:
-            interval = 600 if source_id in {'aws-security', 'node-security', 'github-advisories'} else 1800
+            interval = 600 if source_id in {'aws-security', 'node-security', 'github-advisories', 'nginx-security', 'apache-httpd-security', 'containerd-advisories', 'docker-engine-advisories'} else 1800
             db.execute(text('INSERT INTO technology_sources (id,technology,url,adapter,enabled,interval_seconds,next_due_at,created_at,updated_at) '
                             'VALUES (:id,:technology,:url,:adapter,:enabled,:interval,:due,:stamp,:stamp) ON CONFLICT(id) DO NOTHING'),
                        {'id': source_id, 'technology': technology, 'url': url,
@@ -65,7 +248,7 @@ def seed_rss_sources():
                         'due': stamp, 'stamp': stamp})
 
 
-def sync_service_incidents(snapshot: dict | None = None) -> int:
+def sync_service_incidents(snapshot: dict | None = None, *, cleanup: bool = True) -> int:
     """Create reviewable revisions from official active incidents; never auto-publish."""
     snapshot = snapshot if snapshot is not None else service_snapshot()
     if snapshot.get('offline'):
@@ -73,12 +256,14 @@ def sync_service_incidents(snapshot: dict | None = None) -> int:
     available = {provider['name'] for provider in snapshot.get('providers', []) if provider.get('available')}
     active_keys = set()
     created = 0
+    incident_fallbacks = []
     stamp = now()
     with Session.begin() as db:
         for incident in snapshot.get('incidents', []):
             if incident['provider'] not in available:
                 continue
             provider = incident['provider']
+            assessed_score, assessed_severity, assessed_reason = assess_incident(incident)
             source_id = 'status:' + re.sub(r'[^a-z0-9]+', '-', provider.casefold()).strip('-')
             db.execute(text('INSERT INTO technology_sources (id,technology,url,adapter,enabled,interval_seconds,next_due_at,created_at,updated_at) '
                             'VALUES (:id,:tech,:url,:adapter,0,300,NULL,:stamp,:stamp) ON CONFLICT(id) DO NOTHING'),
@@ -90,6 +275,20 @@ def sync_service_incidents(snapshot: dict | None = None) -> int:
             release = db.execute(text('SELECT * FROM technology_releases WHERE technology=:tech AND version=:version'),
                                  {'tech': provider, 'version': version}).mappings().first()
             if release and release['latest_hash'] == digest:
+                # Scope and duration can become sufficient while the source text is unchanged.
+                if automated_pipeline() and assessed_score:
+                    previous = db.execute(text("SELECT v.id AS revision_id,b.id AS brief_id FROM release_revisions v "
+                        "JOIN tech_briefs b ON b.revision_id=v.id WHERE v.release_id=:release AND v.content_hash=:digest "
+                        "AND b.status='discarded' AND NOT EXISTS (SELECT 1 FROM review_audit a WHERE a.brief_id=b.id) "
+                        "AND NOT EXISTS (SELECT 1 FROM pipeline_events e WHERE e.revision_id=v.id AND e.reason LIKE 'discarded: insufficient safe source text; significant provider incident%')"),
+                        {'release': release['id'], 'digest': digest}).mappings().first()
+                    if previous:
+                        analysis = {'rule_version': 'official-status-v2', 'severity': assessed_severity,
+                                    'confidence': 'high', 'provider_impact': incident.get('impact'),
+                                    'ranking_reason': assessed_reason, 'source_url': incident['url']}
+                        db.execute(text("UPDATE tech_briefs SET status='review_required',score=:score,intelligence_json=:analysis,updated_at=:stamp WHERE id=:id"),
+                                   {'stamp': stamp, 'id': previous['brief_id'], 'score': assessed_score, 'analysis': json.dumps(analysis)})
+                        incident_fallbacks.append(previous['revision_id'])
                 continue
             if release:
                 release_id = release['id']
@@ -102,18 +301,41 @@ def sync_service_incidents(snapshot: dict | None = None) -> int:
                            {'id': release_id, 'tech': provider, 'version': version, 'source': source_id,
                             'url': incident['url'], 'type': 'incident',
                             'published': incident.get('updated_at') or stamp, 'digest': digest, 'stamp': stamp})
-            revision_id = uid()
-            db.execute(text('INSERT INTO release_revisions (id,release_id,content_hash,raw_text,created_at) '
-                            'VALUES (:id,:release,:digest,:raw,:stamp)'),
-                       {'id': revision_id, 'release': release_id, 'digest': digest, 'raw': body, 'stamp': stamp})
+            # A status page can return to an earlier state (A → B → A).
+            previous_revision = db.execute(text('SELECT id FROM release_revisions WHERE release_id=:release AND content_hash=:digest'),
+                                           {'release': release_id, 'digest': digest}).scalar_one_or_none()
+            if previous_revision:
+                prior = db.execute(text('SELECT id FROM tech_briefs WHERE revision_id=:revision'),
+                                   {'revision': previous_revision}).scalar_one_or_none()
+                if prior:
+                    db.execute(text("UPDATE tech_briefs SET status='superseded',updated_at=:stamp WHERE release_id=:release AND id<>:id AND status IN ('published','review_required','needs_edit')"),
+                               {'stamp': stamp, 'release': release_id, 'id': prior})
+                    changed = db.execute(text("UPDATE tech_briefs SET status='review_required',updated_at=:stamp WHERE id=:id AND NOT EXISTS (SELECT 1 FROM review_audit WHERE brief_id=:id)"),
+                                         {'stamp': stamp, 'id': prior}).rowcount
+                    if changed and automated_pipeline():
+                        if assessed_score:
+                            db.execute(text("UPDATE tech_briefs SET score=:score,intelligence_json=:analysis WHERE id=:id"),
+                                       {'score': assessed_score, 'id': prior, 'analysis': json.dumps({'rule_version': 'official-status-v2', 'severity': assessed_severity, 'confidence': 'high', 'provider_impact': incident.get('impact'), 'ranking_reason': assessed_reason, 'source_url': incident['url']})})
+                            incident_fallbacks.append(previous_revision)
+                        else:
+                            db.execute(text("UPDATE tech_briefs SET status='discarded',updated_at=:stamp WHERE id=:id"), {'stamp': stamp, 'id': prior})
+                    created += 1
+                    continue
+            revision_id = previous_revision or uid()
+            if not previous_revision:
+                db.execute(text('INSERT INTO release_revisions (id,release_id,content_hash,raw_text,created_at) '
+                                'VALUES (:id,:release,:digest,:raw,:stamp)'),
+                           {'id': revision_id, 'release': release_id, 'digest': digest, 'raw': body, 'stamp': stamp})
             db.execute(text('INSERT INTO release_facts (id,revision_id,kind,description,evidence_excerpt,evidence_url,confidence) '
                             'VALUES (:id,:revision,:kind,:description,:evidence,:url,:confidence)'),
-                       {'id': uid(), 'revision': revision_id, 'kind': 'incident', 'description': body,
+                       {'id': uid(), 'revision': revision_id, 'kind': 'incident', 'description': (incident.get('summary') or '').strip() if automated_pipeline() else body,
                         'evidence': body[:1000], 'url': incident['url'], 'confidence': 'official_status'})
             impact = str(incident.get('impact') or 'unknown').casefold()
             severity = 'critical' if impact == 'critical' else 'high' if impact == 'major' else 'unknown'
-            analysis = {'rule_version': 'official-status-v1', 'severity': severity, 'confidence': 'high' if severity != 'unknown' else 'low',
-                        'provider_impact': impact, 'affected_regions': [], 'source_url': incident['url']}
+            if automated_pipeline():
+                severity = assessed_severity
+            analysis = {'rule_version': 'official-status-v2' if automated_pipeline() else 'official-status-v1', 'severity': severity, 'confidence': 'high' if severity != 'unknown' else 'low',
+                        'provider_impact': impact, 'ranking_reason': assessed_reason, 'affected_regions': [], 'source_url': incident['url']}
             summary = (incident.get('summary') or '').strip()[:510]
             copy = {'title': incident['title'][:55], 'summary': summary,
                     'why_it_matters': f"{provider} reports an active service issue; check its stated scope.",
@@ -126,19 +348,30 @@ def sync_service_incidents(snapshot: dict | None = None) -> int:
                             'VALUES (:id,:release,:revision,:title,:summary,:why,:action,:score,:status,0,:label,:url,:analysis,:stamp,:stamp)'),
                        {'id': uid(), 'release': release_id, 'revision': revision_id, **copy,
                         'why': copy['why_it_matters'], 'action': copy['next_action'],
-                        'score': 90 if severity == 'critical' else 80 if severity == 'high' else 50,
+                        'score': assessed_score if automated_pipeline() else (90 if severity == 'critical' else 80 if severity == 'high' else 50),
                         'status': status, 'label': f'{provider} official status', 'url': incident['url'],
                         'analysis': json.dumps(analysis), 'stamp': stamp})
+            if automated_pipeline():
+                if assessed_score:
+                    incident_fallbacks.append(revision_id)
+                else:
+                    db.execute(text("UPDATE tech_briefs SET status='discarded',updated_at=:stamp WHERE revision_id=:revision"),
+                               {'stamp': stamp, 'revision': revision_id})
+                    db.execute(text("UPDATE tech_briefs SET status='superseded',updated_at=:stamp WHERE release_id=:release AND status='published'"),
+                               {'stamp': stamp, 'release': release_id})
             created += 1
         # An unavailable provider is never interpreted as recovered.
-        if available:
+        if available and cleanup:
             previous = rows(db.execute(text("SELECT r.id,r.source_id,r.version,s.technology FROM technology_releases r "
                                             "JOIN technology_sources s ON s.id=r.source_id WHERE s.adapter='status'")))
             for release in previous:
                 if release['technology'] in available and (release['source_id'], release['version']) not in active_keys:
                     db.execute(text("UPDATE tech_briefs SET status='superseded',updated_at=:stamp "
-                                    "WHERE release_id=:release AND status IN ('published','review_required','needs_edit')"),
-                               {'stamp': stamp, 'release': release['id']})
+                                    "WHERE release_id=:release AND (status IN ('review_required','needs_edit') "
+                                    "OR (:include_published=1 AND status='published'))"),
+                               {'stamp': stamp, 'release': release['id'], 'include_published': int(not automated_pipeline())})
+    for revision in incident_fallbacks:
+        source_only_fallback(revision, 'significant provider incident from official status page')
     return created
 
 
@@ -151,7 +384,7 @@ def job_priority(kind: str, payload: dict) -> int:
     if kind in ('generate-rss-brief', 'fetch-article'):
         return 70 if payload.get('urgent') or payload.get('kind') in ('security', 'deprecation') else 40
     if kind == 'fetch-index':
-        return 60 if payload.get('source_id') in {'aws-security', 'node-security', 'github-advisories'} else 50
+        return 60 if payload.get('source_id') in {'aws-security', 'node-security', 'github-advisories', 'nginx-security'} else 50
     return 40
 
 
@@ -162,6 +395,68 @@ def enqueue(db, kind: str, payload: dict, key: str):
                {'id': ident, 'kind': kind, 'payload': json.dumps(payload), 'status': 'pending',
                 'priority': job_priority(kind, payload), 'stamp': stamp, 'key': key})
     return db.execute(text('SELECT id FROM processing_jobs WHERE idempotency_key=:key'), {'key': key}).scalar_one()
+
+
+def recover_recent_rust_release_announcements(limit: int = 50) -> int:
+    """Repair fresh official stable announcements previously classified as updates."""
+    if not automated_pipeline():
+        return 0
+    start = (datetime.now(timezone.utc).date() - timedelta(days=7)).isoformat()
+    count = 0
+    with Session.begin() as db:
+        candidates = db.execute(text("SELECT r.id,r.published_at,v.id AS revision_id,v.raw_text,f.description "
+            "FROM technology_releases r JOIN release_revisions v ON v.release_id=r.id AND v.content_hash=r.latest_hash "
+            "JOIN release_facts f ON f.revision_id=v.id WHERE r.source_id='rust-blog' AND r.release_type='update' "
+            "AND r.published_at>=:start AND NOT EXISTS (SELECT 1 FROM tech_briefs b WHERE b.revision_id=v.id) "
+            "ORDER BY r.published_at DESC LIMIT :limit"), {'start': start, 'limit': limit}).mappings().all()
+        for row in candidates:
+            title = row['raw_text'].split('\n', 1)[0].strip()
+            if not re.fullmatch(r'Announcing Rust \d+\.\d+\.\d+', title, re.I):
+                continue
+            lane, _ = intake_lane(score=72, kind='release', source_id='rust-blog', title=title,
+                                  excerpt=row['description'], published_at=row['published_at'])
+            key = f"rss-brief:{row['revision_id']}"
+            if lane == 'skip' or db.execute(text('SELECT 1 FROM processing_jobs WHERE idempotency_key=:key'), {'key': key}).first():
+                continue
+            db.execute(text("UPDATE technology_releases SET release_type='release',updated_at=:stamp WHERE id=:id"),
+                       {'stamp': now(), 'id': row['id']})
+            enqueue(db, 'generate-rss-brief', {'revision_id': row['revision_id'], 'source_id': 'rust-blog',
+                    'title': title, 'score': 72, 'urgent': False}, key)
+            pipeline_event(db, row['revision_id'], 'info', 'recovered official Rust release announcement')
+            count += 1
+    return count
+
+
+
+def recover_recent_ai_developer_updates(limit: int = 60) -> int:
+    """Reconsider only fresh source-backed AI launches skipped before this rule."""
+    if not automated_pipeline():
+        return 0
+    start = (datetime.now(timezone.utc).date() - timedelta(days=7)).isoformat()
+    count = 0
+    with Session.begin() as db:
+        candidates = db.execute(text("SELECT r.source_id,r.release_type,r.published_at,v.id AS revision_id,v.raw_text,f.description "
+            "FROM technology_releases r JOIN release_revisions v ON v.release_id=r.id AND v.content_hash=r.latest_hash "
+            "JOIN release_facts f ON f.revision_id=v.id WHERE r.published_at>=:start AND r.source_id NOT LIKE 'status:%' "
+            "AND NOT EXISTS (SELECT 1 FROM tech_briefs b WHERE b.revision_id=v.id) "
+            "ORDER BY r.published_at DESC LIMIT 500"), {'start': start}).mappings().all()
+        for row in candidates:
+            title = row['raw_text'].split('\n', 1)[0].strip()
+            if not noteworthy_ai_update(title, row['description']):
+                continue
+            key = f"rss-brief:{row['revision_id']}"
+            if db.execute(text('SELECT 1 FROM processing_jobs WHERE idempotency_key=:key'), {'key': key}).first():
+                continue
+            candidate_score = source_score(title, row['release_type'], row['published_at']) if row['release_type'] in ('security', 'deprecation', 'release', 'update') else 0
+            lane, _ = intake_lane(score=candidate_score, kind=row['release_type'], source_id=row['source_id'], title=title, excerpt=row['description'], published_at=row['published_at'])
+            if lane == 'skip':
+                continue
+            enqueue(db, 'generate-rss-brief', {'revision_id': row['revision_id'], 'source_id': row['source_id'], 'title': title, 'score': candidate_score, 'urgent': lane == 'high'}, key)
+            pipeline_event(db, row['revision_id'], 'info', 'recovered developer AI update')
+            count += 1
+            if count >= limit:
+                break
+    return count
 
 
 def schedule_due():
@@ -286,7 +581,7 @@ def get_html(source: dict, url: str, *, index=False):
         return path.read_text(), 200, None, None
     if os.getenv('OFFLINE_MODE') == '1':
         raise RuntimeError('live source fetching is disabled in offline mode')
-    if source['adapter'] not in ('python_downloads', 'rss', 'news_html', 'ghsa'):
+    if source['adapter'] not in ('python_downloads', 'rss', 'news_html', 'ghsa', 'nginx_news', 'apache_security'):
         raise ValueError('unsupported source adapter')
     result = fetch_html(url, etag=source['etag'] if index else None,
                         last_modified=source['last_modified'] if index else None)
@@ -303,7 +598,7 @@ def record_fetch(db, source_id: str, url: str, status: int | None, digest: str |
 
 def process_index(job: dict):
     source = source_record(job['payload']['source_id'])
-    if source['adapter'] in ('rss', 'news_html', 'ghsa'):
+    if source['adapter'] in ('rss', 'news_html', 'ghsa', 'nginx_news', 'apache_security'):
         return process_rss_index(job, source)
     body, status, etag, modified = get_html(source, source['url'], index=True)
     if status == 304:
@@ -354,7 +649,13 @@ def process_rss_index(job: dict, source: dict):
                        {'etag': etag, 'modified': modified, 'stamp': stamp, 'id': source['id']})
         return
     if source['adapter'] == 'ghsa':
-        entries = parse_github_advisories(body)
+        project_source = source['id'] in {'containerd-advisories', 'docker-engine-advisories'}
+        entries = parse_github_advisories(body, limit=100 if project_source else 12,
+                                          technology_override=source['technology'] if project_source else None)
+    elif source['adapter'] == 'nginx_news':
+        entries = parse_nginx_security_news(body)
+    elif source['adapter'] == 'apache_security':
+        entries = parse_apache_security(body)
     elif source['adapter'] == 'news_html':
         entries = parse_kafka_blog(body) if source['id'] == 'kafka-blog' else parse_anthropic_news(body)
     elif source['id'] == 'linux-releases':
@@ -364,13 +665,34 @@ def process_rss_index(job: dict, source: dict):
     else:
         entries = parse_feed(body, source['url'], allowed_hosts=ENTRY_HOSTS.get(source['id']),
                              allow_missing_excerpt=source['id'] in ARTICLE_FEEDS,
-                             force_release=source['id'] in RELEASE_FEEDS)
+                             force_release=source['id'] in RELEASE_FEEDS,
+                             security_from_excerpt=source['id'] == 'openssl-releases',
+                             preserve_blocks=source['id'] in {'github-mcp-releases', 'nvidia-openshell-releases'})
+    if source['id'] in {'github-mcp-releases', 'nvidia-openshell-releases'}:
+        entries = [entry for entry in entries if re.fullmatch(r'v?\d+\.\d+\.\d+', entry.url.rstrip('/').rsplit('/', 1)[-1], re.I)]
     with Session.begin() as db:
         record_fetch(db, source['id'], source['url'], status, digest, body=body)
         db.execute(text('UPDATE technology_sources SET etag=:etag,last_modified=:modified,last_hash=:digest,last_error=NULL,updated_at=:stamp WHERE id=:id'),
                    {'etag': etag, 'modified': modified, 'digest': digest, 'stamp': stamp, 'id': source['id']})
         if source['id'] in ARTICLE_FEEDS:
+            # Every feed change re-queues its entries; do not download an
+            # oversized page again for a month.
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec='seconds')
+            oversized = {row[0] for row in db.execute(text(
+                'SELECT url FROM source_fetches WHERE source_id=:source AND error=:error AND fetched_at>=:cutoff'),
+                {'source': source['id'], 'error': OVERSIZED, 'cutoff': cutoff})}
             for entry in entries:
+                if entry.url in oversized:
+                    continue
+                # Avoid fetching known-stale DeepMind articles; other article feeds
+                # retain their existing behavior. Undated entries still need a fetch.
+                if automated_pipeline() and source['id'] == 'google-deepmind-blog' and entry.published_at:
+                    try:
+                        age = (datetime.now(timezone.utc).date() - datetime.fromisoformat(entry.published_at[:10]).date()).days
+                    except ValueError:
+                        age = -1
+                    if age < 0 or age > 7:
+                        continue
                 enqueue(db, 'fetch-article', {'source_id': source['id'], 'title': entry.title,
                                                'url': entry.url, 'published_at': entry.published_at,
                                                'kind': entry.kind, 'score': entry.score,
@@ -383,14 +705,24 @@ def process_rss_index(job: dict, source: dict):
 def process_article(job: dict):
     payload = job['payload']
     source = source_record(payload['source_id'])
-    body, status, _, _ = get_html(source, payload['url'])
+    try:
+        body, status, _, _ = get_html(source, payload['url'])
+    except ResponseTooLarge:
+        with Session.begin() as db:
+            record_fetch(db, source['id'], payload['url'], None, None, error=OVERSIZED)
+        print(f"Article skipped, {OVERSIZED}: {payload['url']}", flush=True)
+        return
     if not body or status != 200:
         raise ValueError('article unavailable')
-    excerpt, article_date = article_excerpt(body, source['id'])
+    if source['id'] == 'linux-releases':
+        excerpt, article_date = kernel_changelog_excerpt(body), None
+    else:
+        excerpt, article_date = article_excerpt(body, source['id'])
     entry = Entry(sha256(payload['url'].encode()).hexdigest()[:24], payload['title'], payload['url'],
                   excerpt, payload['published_at'] or article_date, payload['kind'], payload['score'])
     with Session.begin() as db:
-        record_fetch(db, source['id'], payload['url'], status, sha256(body.encode()).hexdigest(), body=body)
+        record_fetch(db, source['id'], payload['url'], status, sha256(body.encode()).hexdigest(),
+                     body=excerpt if source['id'] == 'linux-releases' else body)
         store_entries(db, source, [entry], now())
 
 
@@ -401,6 +733,29 @@ def store_entries(db, source: dict, entries: list[Entry], stamp: str):
         entry_hash = sha256((entry.title + '\n' + entry.excerpt).encode()).hexdigest()
         if existing and existing['latest_hash'] == entry_hash:
             continue
+        if existing and automated_pipeline():
+            seen_revision = db.execute(text('SELECT id FROM release_revisions WHERE release_id=:id AND content_hash=:hash LIMIT 1'),
+                                       {'id': existing['id'], 'hash': entry_hash}).scalar_one_or_none()
+            if seen_revision:
+                db.execute(text('UPDATE technology_releases SET latest_hash=:digest,release_type=:kind,published_at=:published,technology=:technology,updated_at=:stamp WHERE id=:id'),
+                           {'digest': entry_hash, 'kind': entry.kind, 'published': entry.published_at,
+                            'technology': entry.technology or source['technology'], 'stamp': stamp, 'id': existing['id']})
+                pipeline_event(db, seen_revision, 'info', 'previously seen source revision')
+                continue
+            # Both checks precede storage, so a skipped version costs no AI call
+            # and a later genuine change is still compared with the kept one.
+            latest = db.execute(text('SELECT id,raw_text FROM release_revisions WHERE release_id=:id AND content_hash=:hash LIMIT 1'),
+                                {'id': existing['id'], 'hash': existing['latest_hash']}).mappings().first()
+            if latest and same_story_text(latest['raw_text'], entry.title + '\n' + entry.excerpt):
+                continue
+            day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec='seconds')
+            analyzed = db.execute(text("SELECT count(DISTINCT a.revision_id) FROM ai_requests a "
+                                       "JOIN release_revisions v ON v.id=a.revision_id "
+                                       "WHERE v.release_id=:id AND a.created_at>=:since AND a.prompt_version LIKE 'techwatch-%'"),
+                                  {'id': existing['id'], 'since': day_ago}).scalar_one()
+            if analyzed >= MAX_AI_REVISIONS_PER_DAY:
+                pipeline_event(db, latest['id'] if latest else None, 'info', 'story reached its daily AI revision limit')
+                continue
         if not existing:
             # A second official feed can syndicate the same story under a different URL.
             normalized = re.sub(r'[^a-z0-9]+', ' ', entry.title.casefold()).strip()
@@ -417,6 +772,8 @@ def store_entries(db, source: dict, entries: list[Entry], stamp: str):
                         'published': entry.published_at, 'digest': entry_hash, 'stamp': stamp})
         else:
             release_id = existing['id']
+            prior = db.execute(text('SELECT raw_text FROM release_revisions WHERE release_id=:id AND content_hash=:hash LIMIT 1'),
+                               {'id': release_id, 'hash': existing['latest_hash']}).scalar_one_or_none()
             db.execute(text('UPDATE technology_releases SET latest_hash=:digest,release_type=:kind,published_at=:published,technology=:technology,updated_at=:stamp WHERE id=:id'),
                        {'digest': entry_hash, 'kind': entry.kind, 'published': entry.published_at,
                         'technology': entry.technology or source['technology'],
@@ -431,9 +788,27 @@ def store_entries(db, source: dict, entries: list[Entry], stamp: str):
                    {'id': uid(), 'revision': revision_id, 'kind': entry.kind, 'description': entry.excerpt,
                     'excerpt': entry.excerpt, 'url': entry.url,
                     'confidence': 'official_advisory' if source['adapter'] == 'ghsa' else 'official_source_excerpt'})
+        lane = None
+        if automated_pipeline():
+            lane, reason = intake_lane(score=entry.score, kind=entry.kind, source_id=source['id'],
+                                       title=entry.title, excerpt=entry.excerpt, published_at=entry.published_at)
+            if lane == 'skip':
+                pipeline_event(db, revision_id,
+                               'warning' if entry.kind in ('security', 'incident', 'deprecation') else 'info', reason)
+                continue
+            # Never suppress a security or breaking update on the basis of a short lead.
+            if (lane != 'high' and existing and prior and entry.kind in ('update', 'release')
+                    and not RISK_WORDS.search(entry.title + ' ' + entry.excerpt)
+                    and '\n' in prior and len(prior.split('\n', 1)[1].strip()) >= 130
+                    and not (len(entry.excerpt) >= len(prior.split('\n', 1)[1].strip()) + 200)
+                    and stable_lead(*prior.split('\n', 1)) == stable_lead(entry.title, entry.excerpt)
+                    and db.execute(text("SELECT 1 FROM tech_briefs WHERE release_id=:id AND status='published' LIMIT 1"),
+                                   {'id': release_id}).first()):
+                pipeline_event(db, revision_id, 'info', 'routine revision has unchanged lead')
+                continue
         enqueue(db, 'generate-rss-brief', {'revision_id': revision_id, 'source_id': source['id'],
                                             'title': entry.title, 'score': entry.score,
-                                            'urgent': bool(RISK_WORDS.search(entry.title + ' ' + entry.excerpt[:500]))},
+                                            'urgent': lane == 'high' or bool(RISK_WORDS.search(entry.title + ' ' + entry.excerpt[:500]))},
                 f'rss-brief:{revision_id}')
 
 
@@ -458,12 +833,15 @@ def process_rss_brief(job: dict):
                     'label': ('GitHub reviewed advisory' if payload['source_id'] == 'github-advisories'
                               else f"{row['technology']} official source"),
                     'url': row['canonical_url'], 'stamp': now()})
-        if intelligence_configured() and intelligence_eligible(row['release_type'], payload['title'],
-                                                                payload['source_id'], row['description'], row['published_at']):
+        should_analyze = intelligence_configured() and intelligence_eligible(row['release_type'], payload['title'],
+                                                                payload['source_id'], row['description'], row['published_at'])
+        if should_analyze:
             enqueue(db, 'analyze-brief', {'revision_id': payload['revision_id'],
-                                          'urgent': row['release_type'] in ('security', 'deprecation')
+                                          'urgent': payload.get('urgent', False) or row['release_type'] in ('security', 'deprecation')
                                           or bool(RISK_WORDS.search(payload['title'] + ' ' + row['description'][:500]))},
                     f"ai:{payload['revision_id']}:{PROMPT_VERSION}")
+    if automated_pipeline() and not should_analyze:
+        source_only_fallback(payload['revision_id'], 'AI analysis unavailable or source not eligible')
 
 
 def schedule_ai_backfill(limit: int = 6) -> int:
@@ -641,7 +1019,7 @@ def publish_existing_verified_ai(limit: int = 20) -> int:
 def process_ai_brief(job: dict):
     revision_id = job['payload']['revision_id']
     with Session() as db:
-        row = db.execute(text("SELECT b.id,b.status,b.intelligence_json,b.title,b.summary,b.why_it_matters,b.next_action,"
+        row = db.execute(text("SELECT b.id,b.status,b.intelligence_json,b.title,b.summary,b.why_it_matters,b.next_action,b.score,"
                               "r.canonical_url,r.release_type,r.source_id,r.published_at,r.latest_hash,v.content_hash,f.description "
                               "FROM tech_briefs b JOIN technology_releases r ON r.id=b.release_id "
                               "JOIN release_revisions v ON v.id=b.revision_id "
@@ -652,13 +1030,35 @@ def process_ai_brief(job: dict):
     if (not row or row['status'] not in ('needs_edit', 'review_required') or row['intelligence_json']
             or row['content_hash'] != row['latest_hash'] or was_edited or not intelligence_configured()):
         return
-    reservation = reserve_ai(revision_id, urgent=row['release_type'] in ('security', 'deprecation')
-                             or row['source_id'] == 'github-advisories'
-                             or bool(RISK_WORDS.search(row['title'] + ' ' + row['description'][:500])))
+    try:
+        reservation = reserve_ai(revision_id, urgent=(automated_pipeline() and row['score'] >= 80) or row['release_type'] in ('security', 'deprecation')
+                                 or row['source_id'] == 'github-advisories'
+                                 or bool(RISK_WORDS.search(row['title'] + ' ' + row['description'][:500])))
+    except BudgetUnavailable as error:
+        if not automated_pipeline():
+            raise
+        source_only_fallback(revision_id, str(error))
+        return
     if reservation is None:
         return
     try:
-        analysis = analyze(row['title'], row['description'], row['canonical_url'])
+        try:
+            analysis = analyze(row['title'], row['description'], row['canonical_url'])
+        except AnalysisError as first_error:
+            # A malformed quote or oversized card can be repaired without
+            # weakening the factual and publication checks.
+            repairable = ('evidence is absent from source', 'evidence has no source', 'does not fit card')
+            if not any(fragment in str(first_error) for fragment in repairable):
+                raise
+            settle_ai(reservation, input_tokens=first_error.usage.get('input_tokens'),
+                      output_tokens=first_error.usage.get('output_tokens'), error=str(first_error))
+            reservation = reserve_ai(revision_id, urgent=True, prompt_version=PROMPT_VERSION + '-repair')
+            if reservation is None:
+                if automated_pipeline():
+                    source_only_fallback(revision_id, 'AI draft repair already attempted')
+                return
+            analysis = analyze(row['title'], row['description'], row['canonical_url'],
+                               repair_reason=str(first_error))
         if not analysis:
             raise AnalysisError('AI is not configured')
         usage = analysis.pop('_usage', {})
@@ -694,11 +1094,15 @@ def process_ai_brief(job: dict):
                         f'verify:{revision_id}:{VERIFY_VERSION}')
             settle_ai(reservation, input_tokens=usage.get('input_tokens'), output_tokens=usage.get('output_tokens'),
                       error=None if result.rowcount else 'draft_changed_during_analysis', db=db)
+        if automated_pipeline() and result.rowcount and not automatic and not second_check:
+            source_only_fallback(revision_id, 'AI draft did not pass publication eligibility')
     except Exception as error:
         usage = error.usage if isinstance(error, AnalysisError) else {}
         settle_ai(reservation, input_tokens=usage.get('input_tokens'),
                   output_tokens=usage.get('output_tokens'),
-                  error=(str(error) if isinstance(error, AnalysisError) else type(error).__name__))
+                  error=ai_error_category(error), rejected=key_rejected(error))
+        if automated_pipeline():
+            source_only_fallback(revision_id, 'AI analysis failed: ' + ai_error_category(error))
 
 
 def process_verify_brief(job: dict):
@@ -724,7 +1128,13 @@ def process_verify_brief(job: dict):
     if not needs_second_check(analysis, source_title=source_title, source_text=row['description'],
                               release_type=row['release_type'], published_at=row['published_at']):
         return
-    reservation = reserve_ai(revision_id, urgent=True, prompt_version=VERIFY_VERSION)
+    try:
+        reservation = reserve_ai(revision_id, urgent=True, prompt_version=VERIFY_VERSION)
+    except BudgetUnavailable as error:
+        if not automated_pipeline():
+            raise
+        source_only_fallback(revision_id, str(error))
+        return
     if reservation is None:
         return
     try:
@@ -754,11 +1164,15 @@ def process_verify_brief(job: dict):
                             'actor': 'two-pass-policy-v1', 'stamp': now()})
             settle_ai(reservation, input_tokens=usage.get('input_tokens'), output_tokens=usage.get('output_tokens'),
                       error=None if result.rowcount else 'draft_changed_during_verification', db=db)
+        if automated_pipeline() and result.rowcount and not publish:
+            source_only_fallback(revision_id, 'independent verification did not support the AI draft')
     except Exception as error:
         usage = error.usage if isinstance(error, AnalysisError) else {}
         settle_ai(reservation, input_tokens=usage.get('input_tokens'),
                   output_tokens=usage.get('output_tokens'),
-                  error=(str(error) if isinstance(error, AnalysisError) else type(error).__name__))
+                  error=ai_error_category(error), rejected=key_rejected(error))
+        if automated_pipeline():
+            source_only_fallback(revision_id, 'AI verification failed: ' + ai_error_category(error))
 
 
 def process_release(job: dict):
@@ -795,6 +1209,14 @@ def process_release(job: dict):
                         'VALUES (:id,:revision,:kind,:description,:evidence,:url,:confidence)'),
                    {'id': uid(), 'revision': revision_id, 'kind': parsed.release_type, 'description': parsed.evidence,
                     'evidence': parsed.evidence, 'url': parsed.url, 'confidence': 'source_text'})
+        if automated_pipeline() and source['adapter'] != 'fixture_python':
+            lane, reason = intake_lane(score=85 if parsed.release_type == 'security' else 75,
+                                       kind=parsed.release_type, source_id=source['id'],
+                                       title=f'Python {parsed.version} release', excerpt=parsed.evidence,
+                                       published_at=parsed.published_at)
+            if lane == 'skip':
+                pipeline_event(db, revision_id, 'warning' if parsed.release_type == 'security' else 'info', reason)
+                return
         enqueue(db, 'generate-brief', {'revision_id': revision_id, 'fictional': source['adapter'] == 'fixture_python'},
                 f'brief:{revision_id}')
 
@@ -803,16 +1225,17 @@ def first_sentence(value: str) -> str:
     return re.split(r'(?<=[.!?])\s+', value.strip(), maxsplit=1)[0]
 
 
-def source_summary(value: str) -> str:
+def source_summary(value: str, *, max_chars: int = 250) -> str:
     """Keep complete source sentences when they fit; never cut a factual clause."""
     sentences = re.split(r'(?<=[.!?])\s+', value.strip())
     chosen = []
     for sentence in sentences:
         candidate = ' '.join([*chosen, sentence])
-        if len(candidate) > 250:
+        if len(candidate) > max_chars:
             break
         chosen.append(sentence)
-        if len(candidate) >= 150:
+        if (summary_word_count(candidate) >= MIN_SUMMARY_WORDS if enforce_summary_word_minimum()
+                else len(candidate) >= 150):
             break
     return ' '.join(chosen) if chosen else first_sentence(value)
 
@@ -849,10 +1272,13 @@ def process_brief(job: dict):
                     'score': 75 if row['release_type']=='security' else 50, 'status': status,
                     'fictional': int(fictional), 'label': 'Fictional recorded sample' if fictional else 'Python.org official release',
                     'url': None if fictional else row['canonical_url'], 'stamp': stamp})
-        if not fictional and intelligence_configured() and intelligence_eligible(
-                row['release_type'], copy['title'], row['source_id'], row['description'], row['published_at']):
+        should_analyze = not fictional and intelligence_configured() and intelligence_eligible(
+                row['release_type'], copy['title'], row['source_id'], row['description'], row['published_at'])
+        if should_analyze:
             enqueue(db, 'analyze-brief', {'revision_id': revision_id},
                     f'ai:{revision_id}:{PROMPT_VERSION}')
+    if automated_pipeline() and not fictional and not should_analyze:
+        source_only_fallback(revision_id, 'AI analysis unavailable or source not eligible')
 
 
 def run_once():
@@ -881,7 +1307,9 @@ def published_items():
         {'id': x['id'], 'type': x['release_type'], 'technology': x['technology'], 'source_id': x['source_id'], 'title': x['title'],
          'summary': x['summary'], 'why_it_matters': x['why_it_matters'], 'next_action': x['next_action'],
          'source_label': x['source_label'], 'source_url': x['source_url'], 'fictional': bool(x['fictional']),
-         'topic': ('Reliability & observability' if x['source_id'].startswith('status:') else
+         'topic': ('Security' if x['release_type'] == 'security' else
+                   'Reliability & observability' if x['source_id'].startswith('status:') else
+                   'AI models & APIs' if developer_ai_relevant(x['title'], x['summary'], x['technology']) else
                    next((s[3] for s in SOURCES if s[0] == x['source_id']), 'Backend & APIs')),
          'published_at': x['published_at'], 'updated_at': x['updated_at'],
          'score': x['score'], 'intelligence': json.loads(x['intelligence_json']) if x['intelligence_json'] else None}
@@ -919,9 +1347,9 @@ def review_queue():
         return result
 
 
-def attention_queue(limit: int = 10):
-    """A short, recent exception queue for the operator's daily review."""
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=3)).date().isoformat()
+def attention_queue(limit: int = 50):
+    """Recent high-impact candidates held for operator attention."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).date().isoformat()
     with Session() as db:
         result = rows(db.execute(text("SELECT b.id,b.title,b.summary,b.status,b.source_url,b.source_label,"
                                       "b.score,b.created_at,b.intelligence_json,r.technology,r.release_type,"
@@ -937,6 +1365,12 @@ def attention_queue(limit: int = 10):
                                  {'cutoff': cutoff, 'limit': limit}))
     for item in result:
         item['intelligence'] = json.loads(item.pop('intelligence_json')) if item['intelligence_json'] else None
+        if not item['intelligence']:
+            item['hold_reason'] = 'Analysis or editorial review is pending; check source evidence and processing status.'
+        elif (item['intelligence'].get('verification') or {}).get('supported') is False:
+            item['hold_reason'] = 'Independent verification did not support the draft.'
+        else:
+            item['hold_reason'] = 'Publication or editorial review is pending.'
     return result
 
 
@@ -985,11 +1419,26 @@ def review_decision(brief_id: str, action: str, actor: str = 'local-admin'):
 
 def edit_brief(brief_id: str, changes: dict, actor: str = 'local-admin'):
     copy_fields = {'title', 'summary', 'why_it_matters', 'next_action'}
-    allowed = copy_fields | {'severity', 'evidence_quote'}
+    rank_fields = {'rank_score', 'rank_reason', 'rank_until'}
+    allowed = copy_fields | {'severity', 'evidence_quote'} | rank_fields
     if not changes or set(changes) - allowed:
         raise ValueError('unsupported briefing edit field')
     if ('severity' in changes) != ('evidence_quote' in changes):
         raise ValueError('severity and exact evidence quote must be provided together')
+    if rank_fields & changes.keys():
+        if not rank_fields <= changes.keys() or 'severity' not in changes:
+            raise ValueError('ranking override requires score, reason, expiry and evidence-backed severity')
+        if type(changes['rank_score']) is not int or not 0 <= changes['rank_score'] <= 100:
+            raise ValueError('ranking score must be an integer from 0 to 100')
+        if not isinstance(changes['rank_reason'], str) or not 15 <= len(changes['rank_reason'].strip()) <= 300:
+            raise ValueError('ranking reason must be 15–300 characters')
+        try:
+            expiry = datetime.strptime(changes['rank_until'], '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            raise ValueError('ranking expiry must be a date in YYYY-MM-DD format')
+        today = datetime.now(timezone.utc).date()
+        if not today <= expiry <= today + timedelta(days=30):
+            raise ValueError('ranking expiry must be within the next 30 days')
     with Session.begin() as db:
         row = db.execute(text('SELECT * FROM tech_briefs WHERE id=:id'), {'id': brief_id}).mappings().first()
         if not row or row['status'] not in ('review_required', 'needs_edit', 'published'):
@@ -1008,9 +1457,13 @@ def edit_brief(brief_id: str, changes: dict, actor: str = 'local-admin'):
                              {'id': row['revision_id']}).scalar_one()
             if len(quote) < 20 or len(quote) > 500 or quote not in raw:
                 raise ValueError('severity evidence must be an exact 20–500 character source quote')
-            retained_analysis = json.dumps({'rule_version': 'editorial-evidence-v1',
-                                            'severity': changes['severity'], 'confidence': 'reviewed',
-                                            'evidence_quote': quote, 'actor': actor})
+            editorial = {'rule_version': 'editorial-evidence-v1',
+                         'severity': changes['severity'], 'confidence': 'reviewed',
+                         'evidence_quote': quote, 'actor': actor}
+            if rank_fields <= changes.keys():
+                editorial['ranking_override'] = {'score': changes['rank_score'],
+                    'reason': changes['rank_reason'].strip(), 'until': changes['rank_until']}
+            retained_analysis = json.dumps(editorial)
         db.execute(text('UPDATE tech_briefs SET title=:title,summary=:summary,why_it_matters=:why,next_action=:action,status=:status,intelligence_json=:analysis,updated_at=:stamp WHERE id=:id'),
                    {'title': copy['title'], 'summary': copy['summary'], 'why': copy['why_it_matters'],
                     'action': copy['next_action'], 'status': 'review_required', 'analysis': retained_analysis,
