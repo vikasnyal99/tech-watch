@@ -68,21 +68,26 @@ def recent_for_trending(item: dict, today: date) -> bool:
 
 def diverse_order(items: list[dict], value, *, technology_penalty: int = 9) -> list[dict]:
     """Keep strong stories first while avoiding a run from one vendor or topic."""
-    remaining = list(items)
+    # Stories sharing a technology and topic always carry the same penalty, so their
+    # order is fixed: score each story once, then compare only the best of each group.
+    groups: dict[tuple, list] = {}
+    for index, item in enumerate(items):
+        groups.setdefault((item['technology'], item['topic']), []).append(
+            (value(item), item.get('published_at') or '', -index))
+    for group in groups.values():
+        group.sort()
     ordered = []
     technologies: Counter[str] = Counter()
     topics: Counter[str] = Counter()
-    while remaining:
-        best = max(range(len(remaining)), key=lambda index: (
-            value(remaining[index]) - technology_penalty * technologies[remaining[index]['technology']]
-            - 3 * topics[remaining[index]['topic']],
-            remaining[index].get('published_at') or '',
-            -index,
-        ))
-        item = remaining.pop(best)
-        ordered.append(item)
-        technologies[item['technology']] += 1
-        topics[item['topic']] += 1
+    while groups:
+        key = max(groups, key=lambda pair: (
+            groups[pair][-1][0] - technology_penalty * technologies[pair[0]] - 3 * topics[pair[1]],
+            *groups[pair][-1][1:]))
+        ordered.append(items[-groups[key].pop()[2]])
+        if not groups[key]:
+            del groups[key]
+        technologies[key[0]] += 1
+        topics[key[1]] += 1
     return ordered
 
 

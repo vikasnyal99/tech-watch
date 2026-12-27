@@ -204,3 +204,32 @@ def test_ai_period_prioritizes_official_model_launch_and_labels_fallback():
     assert result[-1]['latest_fallback'] is True
     assert [x['id'] for x in period_ai([package, old, launch], 'week', TODAY)][0] == 'launch'
     assert [x['id'] for x in period_ai([package, old, launch], 'latest', TODAY, extended=False)] == ['launch', 'package']
+
+
+def test_diverse_order_scores_each_story_once_and_keeps_the_exact_ranking():
+    import random
+    from collections import Counter
+    from backend.feed_selection import diverse_order
+
+    def reference(items, value, penalty):
+        remaining, ordered, technologies, topics = list(items), [], Counter(), Counter()
+        while remaining:
+            best = max(range(len(remaining)), key=lambda i: (
+                value(remaining[i]) - penalty * technologies[remaining[i]['technology']]
+                - 3 * topics[remaining[i]['topic']], remaining[i].get('published_at') or '', -i))
+            item = remaining.pop(best)
+            ordered.append(item)
+            technologies[item['technology']] += 1
+            topics[item['topic']] += 1
+        return ordered
+
+    rng = random.Random(7)
+    for size in (0, 1, 2, 40, 150):
+        for penalty in (9, 4):
+            items = [{'id': n, 'technology': f't{rng.randrange(12)}', 'topic': f'p{rng.randrange(4)}',
+                      'published_at': rng.choice([None, '2026-12-01', '2026-12-02']), 'score': rng.randrange(30)}
+                     for n in range(size)]
+            calls = []
+            result = diverse_order(items, lambda x: calls.append(x['id']) or x['score'], technology_penalty=penalty)
+            assert result == reference(items, lambda x: x['score'], penalty)
+            assert len(calls) == size
