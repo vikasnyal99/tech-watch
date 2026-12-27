@@ -1,11 +1,13 @@
 import json
 import os
+from html import escape
+from pathlib import Path
 import re
 from datetime import date, datetime, timezone
 from typing import Annotated
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import text
@@ -116,6 +118,23 @@ def ai_relevant(item: dict) -> bool:
 @app.get('/')
 def index():
     return FileResponse('web/index.html')
+
+@app.get('/story/{event_id}')
+def shared_story(event_id: str):
+    """The app itself, with a title and description that chat apps show as a preview."""
+    page = Path('web/index.html').read_text(encoding='utf-8')
+    story = event_detail(event_id)
+    if story:
+        site = os.getenv('PUBLIC_SITE_URL', 'https://techwatch.vediho.com')
+        title, summary = escape(story['title']), escape(story['summary'][:300])
+        head = (f'<title>{title} — TechWatch</title><meta name="description" content="{summary}">'
+                f'<meta property="og:type" content="article"><meta property="og:site_name" content="TechWatch">'
+                f'<meta property="og:title" content="{title}"><meta property="og:description" content="{summary}">'
+                f'<meta property="og:url" content="{site}/story/{escape(story["id"])}">'
+                f'<meta property="og:image" content="{site}/assets/branding/app-icon-512.png"><meta name="twitter:card" content="summary">')
+        start, end = page.index('<title>'), page.index('</title>') + len('</title>')
+        page = page[:start] + head + page[end:]
+    return HTMLResponse(page, status_code=200 if story else 404, headers={'Cache-Control': 'no-cache'})
 
 @app.get('/privacy')
 def privacy_policy():

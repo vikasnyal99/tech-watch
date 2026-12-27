@@ -13,6 +13,21 @@ import 'reminder.dart';
 part 'brief_card.dart';
 part 'morning_brief.dart';
 
+/// The public website that shared stories open.
+const shareBase = String.fromEnvironment(
+  'SHARE_BASE_URL',
+  defaultValue: 'https://techwatch.vediho.com',
+);
+
+String storyDate(BuildContext context, Map<String, dynamic> item) {
+  final date = DateTime.tryParse(
+    (item['published_at']?.toString() ?? '').split('T').first,
+  );
+  return date == null
+      ? ''
+      : MaterialLocalizations.of(context).formatShortDate(date);
+}
+
 const ink = Color(0xFF241813),
     muted = Color(0xFF6C6661),
     clay = Color(0xFFB74420);
@@ -1522,9 +1537,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> shareBrief(Map<String, dynamic> item) async {
     final title = item['title']?.toString() ?? 'TechWatch briefing';
     final summary = item['summary']?.toString() ?? '';
-    final source = item['source_url']?.toString();
+    final link = item['fictional'] == true
+        ? null
+        : '$shareBase/story/${Uri.encodeComponent(item['id'].toString())}';
     final label = item['fictional'] == true ? 'FICTIONAL SAMPLE: ' : '';
-    final text = '$label$title\n$summary${source == null ? '' : '\n$source'}';
+    final text = '$label$title\n$summary${link == null ? '' : '\n$link'}';
     await SharePlus.instance.share(ShareParams(text: text, subject: title));
   }
 
@@ -2666,11 +2683,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Widget storyRow(
-    Map<String, dynamic> item,
-    VoidCallback tap, {
-    bool showDate = false,
-  }) => InkWell(
+  Widget storyRow(Map<String, dynamic> item, VoidCallback tap) => InkWell(
     onTap: tap,
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
@@ -2691,12 +2704,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               children: [
                 Text(
                   '${item['technology'] ?? ''}${item['related_fallback'] == true
-                      ? ' · Related news · ${(item['published_at']?.toString() ?? '').split('T').first}'
+                      ? ' · Related news'
                       : item['latest_fallback'] == true
-                      ? ' · Earlier · ${(item['published_at']?.toString() ?? '').split('T').first}'
-                      : showDate && item['published_at'] != null
-                      ? ' · ${item['published_at'].toString().split('T').first}'
-                      : ''}',
+                      ? ' · Earlier'
+                      : ''}${storyDate(context, item).isEmpty ? '' : ' · ${storyDate(context, item)}'}',
                   style: const TextStyle(color: clay, fontSize: 12),
                 ),
                 Text(
@@ -3176,7 +3187,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       (item) => storyRow(
                         item,
                         () => openStories(saved, item, label: 'Saved'),
-                        showDate: true,
                       ),
                     )
                     .toList(),

@@ -670,7 +670,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Related news · 2026-11-25'), findsOneWidget);
+    expect(find.text('Related news'), findsOneWidget);
+    expect(find.text('Nov 25, 2026'), findsOneWidget);
     expect(find.text('Matches AI models'), findsNothing);
     await tester.tap(find.text('Impact & actions'));
     await tester.pumpAndSettle();
@@ -709,7 +710,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Earlier · 2026-11-25'), findsOneWidget);
+    expect(find.text('Earlier'), findsOneWidget);
+    expect(find.text('Nov 25, 2026'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
   for (final size in [const Size(320, 640), const Size(390, 844)]) {

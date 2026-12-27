@@ -280,7 +280,12 @@ class BriefPage extends StatelessWidget {
                 ),
                 for (final (index, item) in items.indexed)
                   if (item['part'] == part)
-                    _row(item, index, read.contains(item['release_id'])),
+                    _row(
+                      context,
+                      item,
+                      index,
+                      read.contains(item['release_id']),
+                    ),
               ],
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 24),
@@ -318,9 +323,14 @@ class BriefPage extends StatelessWidget {
     );
   }
 
-  Widget _row(Map<String, dynamic> item, int index, bool done) {
+  Widget _row(
+    BuildContext context,
+    Map<String, dynamic> item,
+    int index,
+    bool done,
+  ) {
     final why = item['why_it_matters']?.toString() ?? '';
-    final date = (item['published_at']?.toString() ?? '').split('T').first;
+    final date = storyDate(context, item);
     return InkWell(
       onTap: () => onOpen(item),
       child: Container(

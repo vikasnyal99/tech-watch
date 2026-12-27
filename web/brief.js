@@ -1,7 +1,7 @@
 // Morning Brief page and notification settings. Uses the state and helpers in app.js.
 const BRIEF_HOURS=[6,7,8,9,10];
 function readStore(key){try{return JSON.parse(localStorage[key]||'null')}catch{return null}}
-function briefRead(){const saved=readStore('tw_brief');return saved?.date===state.brief?.date&&Array.isArray(saved.read)?saved.read:[]}
+function briefRead(){const saved=readStore('tw_brief');return state.brief&&saved?.date===state.brief.date&&Array.isArray(saved.read)?saved.read:[]}
 function briefLeft(){const read=briefRead();return (state.brief?.items||[]).filter(x=>!read.includes(x.release_id)).length}
 function briefDate(){const [y,m,d]=state.brief.date.split('-').map(Number);return new Date(y,m-1,d).toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}
 function localZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch{return ''}}
@@ -41,7 +41,7 @@ function briefEntry(){
 }
 function briefPage(){
   const brief=state.brief,items=brief?.items||[],read=briefRead(),left=briefLeft();
-  const row=(x,i)=>`<li><button class="brief-row ${read.includes(x.release_id)?'read':''}" data-action="brief-open:${escapeHtml(x.id)}"><span class="brief-number">${read.includes(x.release_id)?icon('check'):i+1}</span><span class="brief-copy"><strong>${escapeHtml(x.title)}</strong><span>${escapeHtml(x.why_it_matters||x.summary)}</span><small>${escapeHtml(x.technology)} · ${x.earlier?'Earlier · ':''}${escapeHtml(String(x.published_at||'').slice(0,10))}</small></span></button></li>`;
+  const row=(x,i)=>`<li><button class="brief-row ${read.includes(x.release_id)?'read':''}" data-action="brief-open:${escapeHtml(x.id)}"><span class="brief-number">${read.includes(x.release_id)?icon('check'):i+1}</span><span class="brief-copy"><strong>${escapeHtml(x.title)}</strong><span>${escapeHtml(x.why_it_matters||x.summary)}</span><small>${escapeHtml(x.technology)} · ${x.earlier?'Earlier · ':''}${escapeHtml(storyDate(x))}</small></span></button></li>`;
   const part=(name,title)=>{const rows=items.map((x,i)=>[x,i]).filter(([x])=>x.part===name);return rows.length?`<h2>${title}</h2><ol class="brief-list">${rows.map(([x,i])=>row(x,i)).join('')}</ol>`:''};
   const next=brief?.next_at?new Date(brief.next_at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'';
   const minutes=Math.max(1,Math.round(items.reduce((n,x)=>n+`${x.title} ${x.summary}`.split(/\s+/).length,0)/200));
@@ -127,12 +127,16 @@ async function changePush(change){
 }
 
 async function openLink(){
-  // Notification links: /?brief=1 and /?story=<id>
-  const query=new URLSearchParams(location.search),story=query.get('story');
-  if(!query.has('brief')&&!story)return;
+  // Shared stories are /story/<id>; notifications use /?story=<id> and /?brief=1.
+  // A shared story opens at once, even for someone who has not set up TechWatch.
+  const query=new URLSearchParams(location.search),shared=location.pathname.match(/^\/story\/([^/]+)\/?$/);
+  const story=shared?.[1]||query.get('story');
+  if(!story&&!(query.has('brief')&&state.prefs.onboarded))return 'none';
   history.replaceState(null,'','/');
-  if(!story)return openBriefPage();
-  try{const item=await api(`/v1/events/${encodeURIComponent(story)}`);openStories([item],item.id,'From notification')}catch{}
+  if(!story){await openBriefPage();return 'opened'}
+  let item;
+  try{item=await api(`/v1/events/${encodeURIComponent(story)}`)}catch{return 'missing'}
+  openStories([item],item.id,shared?'Shared story':'From notification');return 'opened';
 }
 // An app left open overnight shows the new edition when the reader returns.
 document.addEventListener('visibilitychange',async()=>{

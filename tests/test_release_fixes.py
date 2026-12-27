@@ -255,3 +255,17 @@ def test_three_dimensional_product_is_not_a_model_version():
     launch = lambda title: ai_launch({'title': title, 'summary': 'Anthropic announced it.', 'source_id': 'claude-articles', 'type': 'update'})
     assert not launch('Turn ideas into physical objects with Claude 3D Builds')
     assert launch('Introducing Claude Opus 5.6 and Claude Sonnet 5.6') and launch('GPT-4o is now available')
+
+
+def test_shared_story_page_has_a_safe_preview_and_opens_the_app():
+    with TestClient(app) as c:
+        old, release = brief(title='Tags <script>alert(1)</script> & "quotes"')
+        page = c.get(f'/story/{old}')
+        assert page.status_code == 200 and page.headers['cache-control'] == 'no-cache'
+        assert '<meta property="og:title" content="Tags &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quotes&quot;">' in page.text
+        assert '<script>alert(1)' not in page.text and '/assets/app.js' in page.text and page.text.count('<title>') == 1
+        set_status(old, 'superseded')
+        new, _ = brief(release=release, title='The updated headline')
+        assert f'/story/{new}"' in c.get(f'/story/{old}').text
+        missing = c.get('/story/unknown')
+        assert missing.status_code == 404 and '/assets/app.js' in missing.text

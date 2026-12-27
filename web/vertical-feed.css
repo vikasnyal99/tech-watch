@@ -71,5 +71,6 @@
 /* Keep attribution below the story, with artwork controls in the top-right. */
 .card-stage .media-top{justify-content:flex-end}
 .card-stage .card-content{flex:0 1 auto;overflow-y:auto;overscroll-behavior:contain}
-.card-stage .card-source{flex:none;align-self:flex-start;margin:auto 8px 3px;padding-top:8px;max-width:160px}
+.card-stage .card-source{flex:none;display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin:auto 8px 3px;padding-top:8px}
+.card-stage .card-source .media-source-link{flex:0 1 auto;min-width:0}.card-date{flex:none;padding-bottom:4px;font-size:12px;color:#655d58;white-space:nowrap}
 .card-stage .media-source-link{align-items:flex-start;min-height:30px;max-width:160px}

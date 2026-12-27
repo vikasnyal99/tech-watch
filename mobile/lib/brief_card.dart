@@ -385,7 +385,9 @@ class BriefCard extends StatelessWidget {
                                   item['related_fallback'] == true) ...[
                                 const SizedBox(width: 5),
                                 Text(
-                                  "${item['related_fallback'] == true ? 'Related news' : 'Earlier'} · ${(item['published_at']?.toString() ?? '').split('T').first}",
+                                  item['related_fallback'] == true
+                                      ? 'Related news'
+                                      : 'Earlier',
                                   style: const TextStyle(
                                     color: muted,
                                     fontSize: 10,
@@ -460,7 +462,20 @@ class BriefCard extends StatelessWidget {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(2, 8, 0, 3),
-              child: sourceButton(source),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(child: sourceButton(source)),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 6, 4),
+                    child: Text(
+                      storyDate(context, item),
+                      style: const TextStyle(color: muted, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

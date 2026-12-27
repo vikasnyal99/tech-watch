@@ -1,6 +1,6 @@
 # TechWatch current handoff
 
-Updated 13 December 2026 (Asia/Kolkata). This is the concise starting point for a fresh conversation; verify mutable runtime state before acting. Older product/design documents may describe superseded flows. Never put secrets in this file.
+Updated 28 December 2026 (Asia/Kolkata). This is the concise starting point for a fresh conversation; verify mutable runtime state before acting. Older product/design documents may describe superseded flows. Never put secrets in this file.
 
 ## Working practices
 
@@ -20,6 +20,8 @@ Explore has one keyword search and **Most covered technologies**. The up-to-eigh
 The user wanted compact onboarding: role defaults to software engineer; defaults for topics/stack/alerts are implemented in source and remain editable. Morning notifications exist since 28 December 2026 (see that entry); they are off until a reader turns them on for a device. Inspect current onboarding defaults in code before changing them.
 
 ## News engine and AI
+
+On 28 December share links and card dates were added and deployed (backup and rollback name `20261228-share`). Sharing sends title, summary and `https://techwatch.vediho.com/story/<id>`; `GET /story/{id}` in `backend/main.py` serves the web app with escaped preview tags (404 for unknown or withdrawn stories), and `openLink()` in `web/brief.js` opens the story even before setup. Every card, list, search and brief row shows its publisher date. Flutter shares the same link (`SHARE_BASE_URL`) but needs a new APK; links open the website, not the installed app (that needs Android App Links). The same change fixes a live crash: `briefRead()` failed when no brief was loaded, leaving new users on the setup screen until they reloaded. Also measured that night, not fixed: live `/v1/feed` took 6-14 s for `section=feed` and 4-5 s for `section=stack`, against under 1 s for trending and AI; related stories are not the cause.
 
 On 13 December AI section period controls (Latest, This week, This month) were added to mobile web and Flutter source. AI ordering is deterministic, not a model-generated rank: the AI section uses relevance and freshness heuristics, official named model launch signals, diversity and importance. Expanded periods use 3/7/30-day core windows and 7/14/90-day outer windows, marking older fallback stories. Before deployment the live `Introducing GPT‑6.3 Astra` was 13th of 50, general editorial score 30; after deployment it was first in all three AI periods at that moment. Web/API deployed via SSM command `388dda1f-1a70-4211-ad30-c8d3fbe3c26a`, live health OK. Backend suite passed 113 tests before the additional API period test, which also passed; Flutter analysis and 26 tests passed, plus web swipe tests. Browser UI inspection was unavailable due browser attachment network policy; no installed Android verification. Native changes need a new build installed before they reach users. Note the old global editorial score and AI-specific ordering are different measures.
 
