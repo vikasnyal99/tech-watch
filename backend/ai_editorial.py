@@ -1,9 +1,10 @@
 """Deterministic signals for developer-focused AI updates, not factual verification."""
 import re
 from datetime import date
-from backend.feed_selection import diverse_order, freshness, importance
+from backend.content_quality import ai_launch, bare_version, incomplete_card, lab_announcement, low_value, promotional
+from backend.feed_selection import attention, diverse_order, freshness, importance, package_advisory
 
-AI_SUBJECT = re.compile(r'\b(?:artificial intelligence|AI|LLMs?|large language models?|machine learning|generative AI|model context protocol|MCP|OpenShell|Claude|Anthropic|OpenAI|ChatGPT|GPT(?:-\w+)?|Gemini|Copilot|Cursor|Codex|Antigravity|Fable|Mythos|Sonnet|Opus|DeepMind|Llama|Mistral)\b', re.I)
+AI_SUBJECT = re.compile(r'\b(?:artificial intelligence|AI|LLMs?|large language models?|machine learning|generative AI|model context protocol|(?:coding|autonomous) agents?|agent skills?|MCP|OpenShell|Claude|Anthropic|OpenAI|ChatGPT|GPT(?:-\w+)?|Gemini|Copilot|Cursor|Codex|Antigravity|Fable|Mythos|Sonnet|Opus|DeepMind|Llama|Mistral|Devstral|Codestral|Qwen\d*|DeepSeek|Grok|Kimi|GLM|Gemma|Nemotron|Muse Spark|Hugging Face|PyTorch|vLLM|Ollama|Foundry)\b', re.I)
 DEVELOPER = re.compile(r'\b(?:model|models|API|SDK|developer\w*|engineer\w*|code|coding|programming|agent\w*|server|tool\w*|runtime|inference|embedding\w*|integration|platform|security|vulnerab\w*|CVE-\d+|release\w*|launch\w*|introduc\w*|available|availability|preview|deploy\w*|service degraded|outage|incident|version|v?\d+\.\d+(?:\.\d+)?)\b', re.I)
 CHANGE = re.compile(r'\b(?:introduc\w*|launch\w*|announc\w*|releas\w*|available|availability|general availability|generally available|public preview|supports?|integration|deprecat\w*|security|vulnerab\w*|CVE-\d+|v?\d+\.\d+(?:\.\d+)?)\b', re.I)
 NOISE = re.compile(r'\b(?:webinar|newsletter|podcast|conference|awards?|gartner|leader quadrant|hiring|careers?|research fellowship|sponsorship|giveaway|gift guide)\b', re.I)
@@ -29,15 +30,15 @@ def ai_editorial_value(item: dict) -> int:
     value = 25 if CHANGE.search(title) else 0
     if re.search(r'\b(?:model|API|SDK|MCP|coding|developer|agent|inference|security|vulnerab\w*)\b', title, re.I):
         value += 15
-    # Recognize official model introductions even when the title uses a
-    # non-ASCII hyphen or omits the word "model".
-    source = item.get('source_id', '')
-    normalized = re.sub(r'[‐‑‒–—−]', '-', title)
-    if (source in {'openai-news', 'anthropic-news', 'anthropic-models', 'google-deepmind-blog'}
-            and re.search(r'\b(?:introduc\w*|announc\w*|launch\w*|releas\w*)\b', normalized, re.I)
-            and re.search(r'\b(?:GPT-?\d|Claude\s+\w+|Gemini\s+\d)', normalized, re.I)):
+    if ai_launch(item):
         value += 60
-    return value
+    elif lab_announcement(item):
+        value += 20
+    if incomplete_card(item) or bare_version(title):
+        value -= 25
+    if item.get('type') == 'security' and item.get('source_id') == 'github-advisories':
+        value -= 20
+    return value + attention(item)
 
 
 def period_ai(items: list[dict], period: str, today: date | None = None, *, extended: bool = True) -> list[dict]:
@@ -47,6 +48,8 @@ def period_ai(items: list[dict], period: str, today: date | None = None, *, exte
     outer_days = ({'latest': 7, 'week': 14, 'month': 90}[period] if extended else days)
     fresh, older = [], []
     for item in items:
+        if promotional(item.get('title', '')) or low_value(item.get('title', '')):
+            continue
         try:
             age = (today - date.fromisoformat(item.get('published_at', '')[:10])).days
         except (TypeError, ValueError):
@@ -56,4 +59,10 @@ def period_ai(items: list[dict], period: str, today: date | None = None, *, exte
     def rank(item):
         return ai_editorial_value(item) + freshness(item, today) + importance(item) // 8
     ordered = diverse_order(fresh, rank) + [dict(item, latest_fallback=True) for item in diverse_order(older, rank)]
-    return ordered[:30 if extended else 10]
+    limit = 30 if extended else 10
+    selected, overflow = [], []
+    packages = 0
+    for item in ordered:
+        packages += package_advisory(item)
+        (overflow if package_advisory(item) and packages > max(1, limit // 10) else selected).append(item)
+    return (selected + overflow)[:limit]

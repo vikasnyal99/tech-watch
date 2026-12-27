@@ -47,6 +47,25 @@ SOURCES = (
     ('node-security', 'Node.js', 'https://nodejs.org/en/feed/vulnerability.xml', 'Security'),
     ('anthropic-news', 'Anthropic', 'https://www.anthropic.com/news', 'AI models & APIs'),
     ('anthropic-models', 'Anthropic', 'https://www.anthropic.com/news/models', 'AI models & APIs'),
+    ('claude-articles', 'Anthropic', 'https://claude.com/resources/articles/rss.xml', 'AI models & APIs'),
+    ('mistral-news', 'Mistral', 'https://mistral.ai/news/rss', 'AI models & APIs'),
+    ('deepseek-updates', 'DeepSeek', 'https://api-docs.deepseek.com/updates/', 'AI models & APIs'),
+    ('xai-release-notes', 'xAI', 'https://docs.x.ai/developers/release-notes', 'AI models & APIs'),
+    ('huggingface-blog', 'Hugging Face', 'https://huggingface.co/blog/feed.xml', 'AI models & APIs'),
+    ('nvidia-developer', 'NVIDIA', 'https://developer.nvidia.com/blog/feed/', 'AI models & APIs'),
+    ('google-developers', 'Google AI', 'https://developers.googleblog.com/feeds/posts/default/', 'AI models & APIs'),
+    ('foundry-blog', 'Azure', 'https://devblogs.microsoft.com/foundry/feed/', 'AI models & APIs'),
+    ('mcp-blog', 'Model Context Protocol', 'https://blog.modelcontextprotocol.io/index.xml', 'AI models & APIs'),
+    ('cursor-changelog', 'Cursor', 'https://cursor.com/changelog/rss.xml', 'AI models & APIs'),
+    ('ollama-blog', 'Ollama', 'https://ollama.com/blog/rss.xml', 'AI models & APIs'),
+    ('vllm-releases', 'vLLM', 'https://github.com/vllm-project/vllm/releases.atom', 'AI models & APIs'),
+    ('transformers-releases', 'Hugging Face', 'https://github.com/huggingface/transformers/releases.atom', 'AI models & APIs'),
+    ('pytorch-blog', 'PyTorch', 'https://pytorch.org/feed/', 'AI models & APIs'),
+    ('meta-engineering', 'Meta Engineering', 'https://engineering.fb.com/feed/', 'Architecture & strategy'),
+    ('vercel-changelog', 'Vercel', 'https://vercel.com/atom', 'Frontend & Web'),
+    ('supabase-blog', 'Supabase', 'https://supabase.com/rss.xml', 'Data & databases'),
+    ('bun-blog', 'Bun', 'https://bun.sh/rss.xml', 'Backend & APIs'),
+    ('deno-blog', 'Deno', 'https://deno.com/feed', 'Backend & APIs'),
     ('fastapi-releases', 'FastAPI', 'https://github.com/fastapi/fastapi/releases.atom', 'Backend & APIs'),
     ('vue-releases', 'Vue', 'https://github.com/vuejs/core/releases.atom', 'Frontend & Web'),
     ('terraform-releases', 'Terraform', 'https://github.com/hashicorp/terraform/releases.atom', 'Cloud infrastructure'),
@@ -68,16 +87,25 @@ ENTRY_HOSTS = {
     'gcp-blog': {'cloud.google.com'},
     'akamai-blog': {'www.akamai.com'},
     'github-advisories': {'github.com'},
+    'bun-blog': {'bun.com', 'bun.sh'},
 }
 
 SOURCE_ADAPTERS = {'anthropic-news': 'news_html', 'anthropic-models': 'news_html',
-                   'kafka-blog': 'news_html',
+                   'kafka-blog': 'news_html', 'deepseek-updates': 'news_html', 'xai-release-notes': 'news_html',
                    'github-advisories': 'ghsa', 'containerd-advisories': 'ghsa',
                    'docker-engine-advisories': 'ghsa', 'nginx-security': 'nginx_news',
                    'apache-httpd-security': 'apache_security'}
-ARTICLE_FEEDS = {'google-deepmind-blog', 'node-blog', 'node-security', 'anthropic-news', 'anthropic-models', 'kafka-blog', 'openai-news', 'linux-releases', 'kubernetes-blog'}
+ARTICLE_FEEDS = {'google-deepmind-blog', 'node-blog', 'node-security', 'anthropic-news', 'anthropic-models', 'kafka-blog', 'openai-news', 'linux-releases', 'kubernetes-blog',
+                 'claude-articles', 'mistral-news', 'huggingface-blog', 'google-developers', 'nvidia-developer', 'cursor-changelog',
+                 'ollama-blog', 'pytorch-blog', 'meta-engineering', 'supabase-blog', 'bun-blog', 'deno-blog', 'foundry-blog'}
+# Feeds that also list years of posts: fetch only what is still news.
+FRESH_ARTICLES_ONLY = ARTICLE_FEEDS - {'node-blog', 'node-security', 'kafka-blog', 'openai-news',
+                                       'linux-releases', 'kubernetes-blog'}
 RELEASE_FEEDS = {'github-mcp-releases', 'nvidia-openshell-releases', 'fastapi-releases', 'vue-releases', 'terraform-releases', 'laravel-releases',
-                 'elasticsearch-releases', 'linux-releases', 'openssl-releases'}
+                 'elasticsearch-releases', 'linux-releases', 'openssl-releases', 'vllm-releases', 'transformers-releases'}
+# Skip candidates, sub-packages and patch builds in busy release feeds.
+VERSION_FILTERS = {'github-mcp-releases': r'v?\d+\.\d+\.\d+', 'nvidia-openshell-releases': r'v?\d+\.\d+\.\d+',
+                   'vllm-releases': r'v?\d+\.\d+\.\d+', 'transformers-releases': r'v?\d+\.\d+\.0'}
 
 # This endpoint alternates between valid responses and TLS handshake failures here.
 DISABLED_BY_DEFAULT = {'docker-blog'}

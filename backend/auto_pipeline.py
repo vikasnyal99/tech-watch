@@ -4,10 +4,16 @@ import re
 
 from backend.publication_policy import EDITORIAL_NOISE, RISK_WORDS
 from backend.ai_editorial import noteworthy_ai_update
+from backend.content_quality import AI_LAB_SOURCES, low_value, promotional, worth_reading
 
 DIRECT_SECURITY_SOURCES = frozenset({'nginx-security', 'apache-httpd-security',
     'aws-security', 'node-security', 'github-advisories', 'containerd-advisories',
     'docker-engine-advisories'})
+
+# OpenAI's feed mixes in many business stories, so it must pass the normal rules.
+FIRST_PARTY_AI = AI_LAB_SOURCES - {'openai-news'}
+# Frequent small product notes: take only AI news and high-scoring releases.
+BUSY_CHANGELOGS = frozenset({'vercel-changelog', 'supabase-blog'})
 
 
 def intake_lane(*, score: int, kind: str, source_id: str, title: str,
@@ -24,12 +30,18 @@ def intake_lane(*, score: int, kind: str, source_id: str, title: str,
         return 'high', 'protected security, outage or breaking-change signal'
     if EDITORIAL_NOISE.search(title):
         return 'skip', 'editorial noise'
+    if promotional(title) or low_value(title):
+        return 'skip', 'customer story or low-value post'
     if noteworthy_ai_update(title, excerpt):
         return 'standard', 'developer AI launch, release or integration'
     if score >= 80:
         return 'high', 'score at least 80'
     if score >= 72 and kind == 'release':
         return 'standard', 'selected release scoring 72–79'
+    if source_id in FIRST_PARTY_AI and len(excerpt.strip()) >= 200:
+        return 'standard', 'AI lab announcement'
+    if source_id not in BUSY_CHANGELOGS and worth_reading(title, excerpt):
+        return 'standard', 'useful developer change'
     return 'skip', 'below automated processing threshold'
 
 

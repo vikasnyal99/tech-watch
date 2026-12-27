@@ -1,4 +1,5 @@
 """Recorded-source pipeline and durable PostgreSQL job processing for the first Python slice."""
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -8,7 +9,7 @@ import os
 import re
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from backend.db import Session, engine
 from backend.briefing_copy import (MAX_TITLE_WORDS, MIN_SUMMARY_WORDS, enforce_summary_word_minimum,
                                    summary_word_count, validate_briefing_copy)
@@ -19,14 +20,15 @@ from backend.publication_policy import RISK_WORDS
 from backend.fetcher import ResponseTooLarge, fetch_html
 from backend.python_source import discover_releases, parse_release
 from backend.rss_source import (SOURCES, ENTRY_HOSTS, DISABLED_BY_DEFAULT, SOURCE_ADAPTERS,
-                                ARTICLE_FEEDS, RELEASE_FEEDS, Entry, parse_feed, score as source_score)
-from backend.special_sources import (parse_anthropic_news, article_excerpt,
+                                ARTICLE_FEEDS, FRESH_ARTICLES_ONLY, RELEASE_FEEDS, VERSION_FILTERS, Entry, parse_feed, score as source_score)
+from backend.special_sources import (parse_anthropic_news, parse_deepseek_updates, parse_xai_release_notes, article_excerpt,
                                      parse_github_advisories, parse_kernel_releases, kernel_changelog_excerpt,
                                      parse_kafka_blog, parse_mysql_tags, parse_nginx_security_news,
                                      parse_apache_security)
 from backend.service_health import service_snapshot
 from backend.auto_pipeline import intake_lane, same_story_text, stable_lead
 from backend.ai_editorial import developer_ai_relevant, noteworthy_ai_update
+from backend.content_quality import low_value, promotional
 from backend.incident_ranking import assess_incident
 
 FIXTURE_DIR = Path(__file__).parents[1] / 'fixtures' / 'python_source'
@@ -246,6 +248,15 @@ def seed_rss_sources():
                         'adapter': SOURCE_ADAPTERS.get(source_id, 'rss'),
                         'enabled': int(source_id not in DISABLED_BY_DEFAULT), 'interval': interval,
                         'due': stamp, 'stamp': stamp})
+
+
+def seed_lead_sources():
+    """Publishers reached only through a specific link, so nothing polls them."""
+    stamp = now()
+    with Session.begin() as db:
+        db.execute(text('INSERT INTO technology_sources (id,technology,url,adapter,enabled,interval_seconds,next_due_at,created_at,updated_at) '
+                        "VALUES ('research-papers','Research','https://arxiv.org/','lead',0,86400,NULL,:stamp,:stamp) ON CONFLICT(id) DO NOTHING"),
+                   {'stamp': stamp})
 
 
 def sync_service_incidents(snapshot: dict | None = None, *, cleanup: bool = True) -> int:
@@ -589,11 +600,22 @@ def get_html(source: dict, url: str, *, index=False):
 
 
 def record_fetch(db, source_id: str, url: str, status: int | None, digest: str | None,
-                 error: str | None = None, body: str | None = None):
-    db.execute(text('INSERT INTO source_fetches (id,source_id,url,status_code,content_hash,fetched_at,error,body_text) '
-                    'VALUES (:id,:source,:url,:status,:digest,:stamp,:error,:body)'),
+                 error: str | None = None):
+    # The page itself is not kept: evidence lives in release_revisions and
+    # release_facts, and full pages grew the database by gigabytes.
+    db.execute(text('INSERT INTO source_fetches (id,source_id,url,status_code,content_hash,fetched_at,error) '
+                    'VALUES (:id,:source,:url,:status,:digest,:stamp,:error)'),
                {'id': uid(), 'source': source_id, 'url': url, 'status': status,
-                'digest': digest, 'stamp': now(), 'error': error, 'body': body})
+                'digest': digest, 'stamp': now(), 'error': error})
+
+
+def prune_fetch_history(*, limit: int = 500, keep_days: int = 14) -> int:
+    """Clear page copies stored by earlier versions, in small batches. Log rows stay."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).isoformat(timespec='seconds')
+    with Session.begin() as db:
+        return db.execute(text('UPDATE source_fetches SET body_text=NULL WHERE id IN (SELECT id FROM source_fetches '
+                               'WHERE body_text IS NOT NULL AND fetched_at<:cutoff LIMIT :limit)'),
+                          {'cutoff': cutoff, 'limit': limit}).rowcount
 
 
 def process_index(job: dict):
@@ -622,12 +644,20 @@ def process_index(job: dict):
     if not links:
         raise ValueError('no Python release links found; source structure may have changed')
     with Session.begin() as db:
-        record_fetch(db, source['id'], source['url'], status, digest, body=body)
+        record_fetch(db, source['id'], source['url'], status, digest)
         db.execute(text('UPDATE technology_sources SET etag=:etag,last_modified=:modified,last_hash=:digest,last_error=NULL,updated_at=:stamp WHERE id=:id'),
                    {'etag': etag, 'modified': modified, 'digest': digest, 'stamp': now(), 'id': source['id']})
         for link in links:
             enqueue(db, 'fetch-release', {'source_id': source['id'], 'version': link.version, 'url': link.url},
                     f"release:{source['id']}:{link.version}:{job['id']}")
+
+
+def release_title(source: dict, entry: Entry) -> Entry:
+    """Some projects title a release with its bare tag; name the product."""
+    if re.fullmatch(r'(?:release )?v?\d+(?:\.\d+)+', entry.title.strip(), re.I):
+        name = {'transformers-releases': 'Transformers'}.get(source['id'], source['technology'])
+        return replace(entry, title=f"{name} {re.sub(r'(?i)^release ', '', entry.title.strip())} released")
+    return entry
 
 
 def process_rss_index(job: dict, source: dict):
@@ -657,7 +687,8 @@ def process_rss_index(job: dict, source: dict):
     elif source['adapter'] == 'apache_security':
         entries = parse_apache_security(body)
     elif source['adapter'] == 'news_html':
-        entries = parse_kafka_blog(body) if source['id'] == 'kafka-blog' else parse_anthropic_news(body)
+        entries = {'kafka-blog': parse_kafka_blog, 'deepseek-updates': parse_deepseek_updates,
+                   'xai-release-notes': parse_xai_release_notes}.get(source['id'], parse_anthropic_news)(body)
     elif source['id'] == 'linux-releases':
         entries = parse_kernel_releases(body)
     elif source['id'] == 'mysql-tags':
@@ -667,11 +698,12 @@ def process_rss_index(job: dict, source: dict):
                              allow_missing_excerpt=source['id'] in ARTICLE_FEEDS,
                              force_release=source['id'] in RELEASE_FEEDS,
                              security_from_excerpt=source['id'] == 'openssl-releases',
-                             preserve_blocks=source['id'] in {'github-mcp-releases', 'nvidia-openshell-releases'})
-    if source['id'] in {'github-mcp-releases', 'nvidia-openshell-releases'}:
-        entries = [entry for entry in entries if re.fullmatch(r'v?\d+\.\d+\.\d+', entry.url.rstrip('/').rsplit('/', 1)[-1], re.I)]
+                             preserve_blocks=source['id'] in VERSION_FILTERS)
+    if source['id'] in VERSION_FILTERS:
+        entries = [release_title(source, entry) for entry in entries
+                   if re.fullmatch(VERSION_FILTERS[source['id']], entry.url.rstrip('/').rsplit('/', 1)[-1], re.I)]
     with Session.begin() as db:
-        record_fetch(db, source['id'], source['url'], status, digest, body=body)
+        record_fetch(db, source['id'], source['url'], status, digest)
         db.execute(text('UPDATE technology_sources SET etag=:etag,last_modified=:modified,last_hash=:digest,last_error=NULL,updated_at=:stamp WHERE id=:id'),
                    {'etag': etag, 'modified': modified, 'digest': digest, 'stamp': stamp, 'id': source['id']})
         if source['id'] in ARTICLE_FEEDS:
@@ -684,9 +716,10 @@ def process_rss_index(job: dict, source: dict):
             for entry in entries:
                 if entry.url in oversized:
                     continue
-                # Avoid fetching known-stale DeepMind articles; other article feeds
-                # retain their existing behavior. Undated entries still need a fetch.
-                if automated_pipeline() and source['id'] == 'google-deepmind-blog' and entry.published_at:
+                # Avoid fetching known-stale articles. Undated entries still need a fetch.
+                if promotional(entry.title) or low_value(entry.title):
+                    continue
+                if automated_pipeline() and source['id'] in FRESH_ARTICLES_ONLY and entry.published_at:
                     try:
                         age = (datetime.now(timezone.utc).date() - datetime.fromisoformat(entry.published_at[:10]).date()).days
                     except ValueError:
@@ -721,8 +754,7 @@ def process_article(job: dict):
     entry = Entry(sha256(payload['url'].encode()).hexdigest()[:24], payload['title'], payload['url'],
                   excerpt, payload['published_at'] or article_date, payload['kind'], payload['score'])
     with Session.begin() as db:
-        record_fetch(db, source['id'], payload['url'], status, sha256(body.encode()).hexdigest(),
-                     body=excerpt if source['id'] == 'linux-releases' else body)
+        record_fetch(db, source['id'], payload['url'], status, sha256(body.encode()).hexdigest())
         store_entries(db, source, [entry], now())
 
 
@@ -1184,7 +1216,7 @@ def process_release(job: dict):
     parsed = parse_release(body, url, job['payload']['version'])
     digest = sha256(body.encode()).hexdigest()
     with Session.begin() as db:
-        record_fetch(db, source['id'], url, status, digest, body=body)
+        record_fetch(db, source['id'], url, status, digest)
         release = db.execute(text('SELECT * FROM technology_releases WHERE technology=:tech AND version=:version'),
                              {'tech': 'Python', 'version': parsed.version}).mappings().first()
         stamp = now()
@@ -1298,29 +1330,61 @@ def run_once():
     return True
 
 
+BRIEF_ITEM_SQL = ("SELECT b.*,r.technology,r.version,r.release_type,r.published_at,r.source_id,r.created_at AS first_seen_at "
+                  "FROM tech_briefs b JOIN technology_releases r ON r.id=b.release_id ")
+
+
+def brief_item(x: dict) -> dict:
+    return {'id': x['id'], 'release_id': x['release_id'], 'type': x['release_type'], 'technology': x['technology'], 'source_id': x['source_id'], 'title': x['title'],
+            'summary': x['summary'], 'why_it_matters': x['why_it_matters'], 'next_action': x['next_action'],
+            'source_label': x['source_label'], 'source_url': x['source_url'], 'fictional': bool(x['fictional']),
+            'topic': ('Security' if x['release_type'] == 'security' else
+                      'Reliability & observability' if x['source_id'].startswith('status:') else
+                      'AI models & APIs' if developer_ai_relevant(x['title'], x['summary'], x['technology']) else
+                      next((s[3] for s in SOURCES if s[0] == x['source_id']), 'Backend & APIs')),
+            'published_at': x['published_at'], 'updated_at': x['updated_at'], 'first_seen_at': x['first_seen_at'],
+            'score': x['score'], 'intelligence': json.loads(x['intelligence_json']) if x['intelligence_json'] else None}
+
+
 def published_items():
     with Session() as db:
-        data = rows(db.execute(text("SELECT b.*,r.technology,r.version,r.release_type,r.published_at,r.source_id FROM tech_briefs b "
-                                    "JOIN technology_releases r ON r.id=b.release_id WHERE b.status='published' "
+        data = rows(db.execute(text(BRIEF_ITEM_SQL + "WHERE b.status='published' "
                                     'ORDER BY COALESCE(r.published_at,b.created_at) DESC,b.score DESC')))
-    return [
-        {'id': x['id'], 'type': x['release_type'], 'technology': x['technology'], 'source_id': x['source_id'], 'title': x['title'],
-         'summary': x['summary'], 'why_it_matters': x['why_it_matters'], 'next_action': x['next_action'],
-         'source_label': x['source_label'], 'source_url': x['source_url'], 'fictional': bool(x['fictional']),
-         'topic': ('Security' if x['release_type'] == 'security' else
-                   'Reliability & observability' if x['source_id'].startswith('status:') else
-                   'AI models & APIs' if developer_ai_relevant(x['title'], x['summary'], x['technology']) else
-                   next((s[3] for s in SOURCES if s[0] == x['source_id']), 'Backend & APIs')),
-         'published_at': x['published_at'], 'updated_at': x['updated_at'],
-         'score': x['score'], 'intelligence': json.loads(x['intelligence_json']) if x['intelligence_json'] else None}
-        for x in data
-    ]
+    return [brief_item(x) for x in data]
+
+
+def saved_items(ids: set[str]) -> list[dict]:
+    """Saved stories in their current version, keeping the saved copy if none is published.
+
+    A publisher's edit replaces a briefing with a new id. Withdrawn or rejected
+    briefings stay hidden.
+    """
+    if not ids:
+        return []
+    with Session() as db:
+        saved = rows(db.execute(text(BRIEF_ITEM_SQL + "WHERE b.id IN :ids AND b.status IN ('published','superseded') "
+                                     'ORDER BY COALESCE(r.published_at,b.created_at) DESC,b.created_at DESC')
+                                .bindparams(bindparam('ids', expanding=True)), {'ids': sorted(ids)}))
+        if not saved:
+            return []
+        current = {x['release_id']: x for x in rows(db.execute(text(
+            BRIEF_ITEM_SQL + "WHERE b.release_id IN :releases AND b.status='published'")
+            .bindparams(bindparam('releases', expanding=True)), {'releases': sorted({x['release_id'] for x in saved})}))}
+    items, seen = [], set()
+    for x in saved:
+        if x['release_id'] not in seen:
+            seen.add(x['release_id'])
+            items.append(brief_item(current.get(x['release_id'], x)))
+    return items
 
 
 def event_detail(brief_id: str):
     with Session() as db:
         brief = db.execute(text("SELECT b.*,r.technology,r.version,r.release_type,r.published_at FROM tech_briefs b "
-                                "JOIN technology_releases r ON r.id=b.release_id WHERE b.id=:id AND b.status='published'"),
+                                "JOIN technology_releases r ON r.id=b.release_id WHERE b.status='published' "
+                                # An older link opens the current version of the same story.
+                                "AND b.release_id=(SELECT release_id FROM tech_briefs WHERE id=:id "
+                                "AND status IN ('published','superseded')) LIMIT 1"),
                            {'id': brief_id}).mappings().first()
         if not brief:
             return None

@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:techwatch/main.dart';
 import 'package:techwatch/api.dart';
+import 'package:techwatch/reminder.dart';
+import 'package:timezone/data/latest_all.dart' as zones;
+import 'package:timezone/timezone.dart' as zoned;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/rendering.dart';
 
@@ -357,7 +360,9 @@ void main() {
       await tester.drag(find.byType(ListView).last, const Offset(0, -700));
       await tester.pumpAndSettle();
       expect(
-        find.text('Not available yet; your preference will be saved.'),
+        find.text(
+          'Your ranked brief, once a day at 7:00. Change it in Settings.',
+        ),
         findsOneWidget,
       );
       await tester.tap(find.text('Open Trending'));
@@ -921,6 +926,109 @@ void main() {
     expect(current, 1);
     expect(find.text('card 1'), findsOneWidget);
   });
+
+  for (final size in [const Size(320, 640), const Size(390, 844)]) {
+    testWidgets('morning brief reads to the end and back at $size', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await SharedPreferences.getInstance();
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Home(
+            api: BriefFixtureApi(storage),
+            catalog: const {},
+            prefs: const {'reduced_motion': true},
+            onReset: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('3 stories'), findsOneWidget);
+      await tester.tap(find.byType(BriefStrip));
+      await tester.pumpAndSettle();
+      expect(find.byType(BriefPage), findsOneWidget);
+      await tester.tap(find.text('Start reading'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 of 3'), findsOneWidget);
+      expect(find.text('All stories'), findsOneWidget);
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byIcon(Icons.arrow_downward));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('You’re all caught up'), findsOneWidget);
+      // The system back gesture returns to the brief, not out of the app.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(BriefPage), findsOneWidget);
+      expect(find.text('Start reading'), findsNothing);
+      await tester.scrollUntilVisible(find.text('You’re all caught up'), 200);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(EditorialPager), findsOneWidget);
+      expect(find.text('Morning Brief'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  test('read stories belong to one edition only', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await SharedPreferences.getInstance();
+    final brief = BriefState(storage);
+    await brief.load(BriefFixtureApi(storage));
+    brief.markRead(brief.items.first);
+    expect(brief.left, 2);
+    brief.data = {...brief.data!, 'date': '2026-12-29'};
+    expect(brief.left, 3);
+    expect(brief.expired, isFalse);
+  });
+
+  test('reminder uses the next chosen local hour, across clock changes', () {
+    zones.initializeTimeZones();
+    final york = zoned.getLocation('America/New_York');
+    expect(
+      BriefReminder.nextAt(7, zoned.TZDateTime(york, 2026, 12, 28, 6, 59)),
+      zoned.TZDateTime(york, 2026, 12, 28, 7),
+    );
+    final change = BriefReminder.nextAt(
+      7,
+      zoned.TZDateTime(york, 2027, 3, 13, 7),
+    );
+    expect((change.day, change.hour), (14, 7));
+  });
+}
+
+class BriefFixtureApi extends FixtureApi {
+  BriefFixtureApi(super.storage);
+  @override
+  Future<Map<String, dynamic>> getMap(String path) async =>
+      !path.startsWith('/v1/brief')
+      ? {'items': []}
+      : {
+          'date': '2026-12-28',
+          'next_at': '2099-12-29T06:00:00+05:30',
+          'items': [
+            for (var i = 0; i < 3; i++)
+              {
+                'id': 'b$i',
+                'release_id': 'r$i',
+                'part': i < 2 ? 'ai' : 'more',
+                'earlier': i == 2,
+                'type': 'update',
+                'technology': 'Python',
+                'title':
+                    'A considerably long headline number $i for this brief',
+                'summary': 'What changed and who is affected. ' * 8,
+                'why_it_matters': 'It changes how a team ships its software.',
+                'published_at': '2026-12-27',
+                'source_label': 'Python official source',
+              },
+          ],
+        };
 }
 
 class FixtureApi extends TechWatchApi {

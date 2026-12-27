@@ -10,15 +10,19 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import text
 from backend.db import Session, migrate
+from backend.rate_limit import RateLimitMiddleware
 from backend.request_safety import RequestSafetyMiddleware
 from backend.data import fixture_items, TECHNOLOGIES, TOPICS, ROLES
-from backend.feed_selection import personal_feed, trending_feed, period_trending, editorial_score, breaking_attention, importance, ROLE_TOPICS, diverse_order, freshness
+from backend.feed_selection import personal_feed, trending_feed, period_trending, editorial_score, breaking_attention, importance, ROLE_TOPICS, diverse_order, freshness, story_quality
 from backend.rss_source import SOURCES
 from backend.ai_editorial import developer_ai_relevant, ai_editorial_value, period_ai
 from backend.ai_budget import usage_snapshot
+from backend.community import with_points
+from backend.morning_brief import build as build_brief, zone
+from backend import push
 from backend.service_health import service_snapshot
 from backend.pipeline import ingest
-from backend.engine import (seed_source, seed_rss_sources, published_items, review_queue, attention_queue, review_decision,
+from backend.engine import (seed_source, seed_rss_sources, published_items, saved_items, review_queue, attention_queue, review_decision,
                             manual_recheck, edit_brief, source_health, configure_source, event_detail, draft_detail, pipeline_health)
 
 @asynccontextmanager
@@ -30,6 +34,8 @@ async def lifespan(app):
 
 app = FastAPI(title='TechWatch', lifespan=lifespan)
 app.add_middleware(RequestSafetyMiddleware)
+# Added last so it runs first, before request bodies are read.
+app.add_middleware(RateLimitMiddleware)
 app.mount('/assets', StaticFiles(directory='web'), name='assets')
 
 class Preferences(BaseModel):
@@ -99,7 +105,7 @@ def prefs(ident):
     return Preferences.model_validate_json(row[0]) if row else new_installation_preferences()
 
 def visible_items(demo: bool = False):
-    stored = published_items()
+    stored = with_points(published_items())
     live = [item for item in stored if not item['fictional']]
     return stored + fixture_items() if demo or not live else live
 
@@ -114,6 +120,11 @@ def index():
 @app.get('/privacy')
 def privacy_policy():
     return FileResponse('web/privacy.html')
+
+@app.get('/sw.js')
+def service_worker():
+    # Served from the root so notifications can open any page.
+    return FileResponse('web/sw.js', media_type='text/javascript', headers={'Cache-Control': 'no-cache'})
 
 @app.get('/health')
 def health():
@@ -131,8 +142,10 @@ def get_preferences(x_installation_id: str | None = Header(None)):
 def put_preferences(body: PreferencesUpdate, x_installation_id: str | None = Header(None)):
     ident = installation(x_installation_id)
     with Session.begin() as db:
-        db.execute(text('DELETE FROM preferences WHERE installation_id=:id'), {'id': ident})
-        db.execute(text('INSERT INTO preferences (installation_id,data) VALUES (:id,:data)'), {'id': ident, 'data': body.model_dump_json()})
+        # One statement: rapid taps send overlapping saves for the same row.
+        db.execute(text('INSERT INTO preferences (installation_id,data) VALUES (:id,:data) '
+                        'ON CONFLICT(installation_id) DO UPDATE SET data=excluded.data'),
+                   {'id': ident, 'data': body.model_dump_json()})
     return body
 
 @app.delete('/v1/me')
@@ -142,6 +155,8 @@ def delete_installation_data(x_installation_id: str | None = Header(None)):
         db.execute(text('DELETE FROM bookmarks WHERE installation_id=:id'), {'id': ident})
         db.execute(text('DELETE FROM preferences WHERE installation_id=:id'), {'id': ident})
         db.execute(text('DELETE FROM story_engagement WHERE installation_id=:id'), {'id': ident})
+        db.execute(text('DELETE FROM morning_briefs WHERE installation_id=:id'), {'id': ident})
+        push.forget(db, ident)
     return {'deleted': True}
 
 def add_related_stories(selected: list[dict], published: list[dict], preferences, section: str, target: int = 30) -> list[dict]:
@@ -211,7 +226,7 @@ def merged_personal_feed(published: list[dict], preferences) -> list[dict]:
         if 0 <= age <= 7:
             related.append(item)
     def value(item):
-        return (item.get('score') or 0) // 3 + freshness(item, today)
+        return (item.get('score') or 0) // 3 + freshness(item, today) + story_quality(item)
     direct = diverse_order(direct, value)
     related = diverse_order(related, value)
     outages = [item for item in related if (item.get('intelligence') or {}).get('rule_version') == 'official-status-v2' and importance(item) >= 70]
@@ -270,6 +285,46 @@ def feed(section: str = Query('feed', pattern='^(feed|stack|trending|ai)$'), top
     return {'items': [item | {'importance': importance(item), 'editorial_score': editorial_score(item)} for item in items[start:end]],
             'next_cursor': end if end < len(items) else None,
             'snapshot': 'ranked-v2', 'fictional': all(i['fictional'] for i in items)}
+
+@app.get('/v1/brief')
+def morning_brief(tz: str = Query('', max_length=64), offset: int | None = Query(None, ge=-840, le=840),
+                  x_installation_id: str | None = Header(None)):
+    ident = installation(x_installation_id)
+    published = with_points(published_items())
+    brief = build_brief(ident, published, set(prefs(ident).follows), zone(tz, offset))
+    brief['items'] = [item | {'importance': importance(item)} for item in brief['items']]
+    return brief
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(min_length=20, max_length=200, pattern=r'^[A-Za-z0-9_=-]+$')
+    auth: str = Field(min_length=10, max_length=100, pattern=r'^[A-Za-z0-9_=-]+$')
+
+class PushSubscription(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    keys: PushKeys
+    timezone: str = Field(max_length=64)
+    brief_hour: int = Field(7, ge=6, le=11)
+    launches: bool = False
+
+class PushEndpoint(BaseModel):
+    endpoint: str = Field(max_length=1000)
+
+@app.get('/v1/push/config')
+def push_config():
+    return {'public_key': os.getenv('VAPID_PUBLIC_KEY') or None}
+
+@app.put('/v1/push/subscription')
+def save_push_subscription(body: PushSubscription, x_installation_id: str | None = Header(None)):
+    ident = installation(x_installation_id)
+    if not push.allowed_endpoint(body.endpoint):
+        raise HTTPException(422, 'Unsupported push service')
+    push.subscribe(ident, body.endpoint, body.keys.p256dh, body.keys.auth, body.timezone, body.brief_hour, body.launches)
+    return {'subscribed': True}
+
+@app.post('/v1/push/unsubscribe')
+def remove_push_subscription(body: PushEndpoint, x_installation_id: str | None = Header(None)):
+    push.unsubscribe(installation(x_installation_id), body.endpoint)
+    return {'subscribed': False}
 
 @app.get('/v1/alerts')
 def unread_alerts(x_installation_id: str | None = Header(None)):
@@ -349,7 +404,7 @@ def bookmarks(x_installation_id: str | None = Header(None)):
     ident = installation(x_installation_id)
     with Session() as db:
         ids = {r[0] for r in db.execute(text('SELECT event_id FROM bookmarks WHERE installation_id=:id'), {'id': ident})}
-    return {'items': [i for i in published_items() + fixture_items() if i['id'] in ids]}
+    return {'items': saved_items(ids) + [i for i in fixture_items() if i['id'] in ids]}
 
 @app.put('/v1/bookmarks/{event_id}')
 def save(event_id: str, x_installation_id: str | None = Header(None)):
@@ -357,15 +412,18 @@ def save(event_id: str, x_installation_id: str | None = Header(None)):
     if event_id not in {i['id'] for i in published_items() + fixture_items()}:
         raise HTTPException(404)
     with Session.begin() as db:
-        db.execute(text('DELETE FROM bookmarks WHERE installation_id=:id AND event_id=:event'), {'id': ident, 'event': event_id})
-        db.execute(text('INSERT INTO bookmarks (installation_id,event_id) VALUES (:id,:event)'), {'id': ident, 'event': event_id})
+        db.execute(text('INSERT INTO bookmarks (installation_id,event_id) VALUES (:id,:event) '
+                        'ON CONFLICT(installation_id,event_id) DO NOTHING'), {'id': ident, 'event': event_id})
     return {'saved': True}
 
 @app.delete('/v1/bookmarks/{event_id}')
 def unsave(event_id: str, x_installation_id: str | None = Header(None)):
     ident = installation(x_installation_id)
     with Session.begin() as db:
-        db.execute(text('DELETE FROM bookmarks WHERE installation_id=:id AND event_id=:event'), {'id': ident, 'event': event_id})
+        # The story may have been saved under an earlier version of the briefing.
+        db.execute(text('DELETE FROM bookmarks WHERE installation_id=:id AND (event_id=:event OR event_id IN '
+                        '(SELECT b.id FROM tech_briefs b WHERE b.release_id=(SELECT release_id FROM tech_briefs WHERE id=:event)))'),
+                   {'id': ident, 'event': event_id})
     return {'saved': False}
 
 @app.get('/v1/sources')
@@ -378,7 +436,7 @@ def public_source_health():
     items = [{key: source[key] for key in ('id', 'technology', 'url', 'adapter', 'status',
                                            'last_attempt_at', 'last_success_at', 'next_due_at')}
              | {'error': (source['last_error'] or '')[:180] or None}
-             for source in source_health() if source['adapter'] not in ('fixture_python', 'status')]
+             for source in source_health() if source['adapter'] not in ('fixture_python', 'status', 'lead')]
     counts = {status: sum(item['status'] == status for item in items)
               for status in ('healthy', 'stale', 'error', 'pending', 'disabled', 'paused')}
     return {'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),

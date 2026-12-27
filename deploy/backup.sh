@@ -3,7 +3,8 @@ set -euo pipefail
 
 backup_bucket="pulse-start-deploy-124310609508"
 backup_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-backup_file="$(mktemp /tmp/techwatch-backup.XXXXXXXX.dump)"
+# /tmp is memory-backed and too small for a full dump.
+backup_file="$(mktemp /var/tmp/techwatch-backup.XXXXXXXX.dump)"
 trap 'rm -f "$backup_file"' EXIT
 chmod 600 "$backup_file"
 

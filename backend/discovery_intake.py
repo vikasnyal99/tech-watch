@@ -20,13 +20,27 @@ SOURCES = {
     'aws.amazon.com': [('/about-aws/whats-new/', 'aws-news'), ('/blogs/aws/', 'aws-news'), ('/security/security-bulletins/', 'aws-security')],
     'blog.cloudflare.com': [('/', 'cloudflare-blog')],
     'openai.com': [('/index/', 'openai-news')],
-    'claude.com': [('/resources/articles/', 'anthropic-news')],
+    'claude.com': [('/resources/articles/', 'claude-articles')],
     'cloud.google.com': [('/blog/products/', 'gcp-blog')],
-    'www.anthropic.com': [('/news/', 'anthropic-news')],
+    'www.anthropic.com': [('/news/', 'anthropic-news'), ('/research/', 'anthropic-news'), ('/engineering/', 'anthropic-news'), ('/claude-', 'anthropic-news')],
+    'deepmind.google': [('/blog/', 'google-deepmind-blog')],
+    'mistral.ai': [('/news/', 'mistral-news')],
+    'huggingface.co': [('/blog/', 'huggingface-blog')],
+    'developer.nvidia.com': [('/blog/', 'nvidia-developer')],
+    'blog.modelcontextprotocol.io': [('/posts/', 'mcp-blog')],
+    'cursor.com': [('/changelog/', 'cursor-changelog')],
+    'pytorch.org': [('/blog/', 'pytorch-blog')],
+    'engineering.fb.com': [('/', 'meta-engineering')],
+    'vercel.com': [('/changelog/', 'vercel-changelog'), ('/blog/', 'vercel-changelog')],
+    'supabase.com': [('/blog/', 'supabase-blog')],
+    'bun.com': [('/blog/', 'bun-blog')],
+    'deno.com': [('/blog/', 'deno-blog')],
+    'arxiv.org': [('/abs/', 'research-papers')],
+    'eprint.iacr.org': [('/', 'research-papers')],
     'go.dev': [('/blog/', 'go-blog')],
     'blog.rust-lang.org': [('/', 'rust-blog')],
     'www.postgresql.org': [('/about/news/', 'postgresql-news')],
-    'devblogs.microsoft.com': [('/typescript/', 'typescript-blog'), ('/dotnet/', 'dotnet-blog')],
+    'devblogs.microsoft.com': [('/typescript/', 'typescript-blog'), ('/dotnet/', 'dotnet-blog'), ('/foundry/', 'foundry-blog')],
     'kubernetes.io': [('/blog/', 'kubernetes-blog')],
     'redis.io': [('/blog/', 'redis-blog')],
     'grafana.com': [('/blog/', 'grafana-blog')],
@@ -73,7 +87,11 @@ def extract_official(html, source_id):
                     break
                 except ValueError:
                     continue
-    body = soup.find('article') or soup.find('main')
+    if not article_date:
+        # Structured data is the only date on several publishers' pages.
+        match = re.search(r'"datePublished":\s*"(20\d\d-\d\d-\d\d)', html)
+        article_date = match.group(1) if match else None
+    body = (soup.find('main') if source_id == 'huggingface-blog' else None) or soup.find('article') or soup.find('main')
     if body is None:
         raise ValueError('official article body missing')
     if not article_date and source_id == 'aws-news':
@@ -125,45 +143,73 @@ def extract_official(html, source_id):
     return title, excerpt, article_date
 
 
+def extract_paper(html):
+    """Title, abstract and date from a paper's own citation metadata."""
+    soup = BeautifulSoup(html, 'html.parser')
+    def meta(*names):
+        for name in names:
+            tag = soup.find('meta', attrs={'name': name}) or soup.find('meta', attrs={'property': name})
+            if tag and tag.get('content'):
+                return clean(tag['content'])
+        return ''
+    title, excerpt = meta('citation_title'), meta('citation_abstract', 'og:description')
+    stamp = meta('article:published_time', 'citation_online_date', 'citation_date').replace('/', '-')[:10]
+    if not title or len(excerpt) < 200:
+        raise ValueError('paper has no usable abstract')
+    try:
+        age = (datetime.now(timezone.utc).date() - datetime.fromisoformat(stamp).date()).days
+    except ValueError:
+        raise ValueError('official publication date missing') from None
+    if not 0 <= age <= 7:
+        raise ValueError('official article outside freshness window')
+    return title[:500], excerpt[:4000], stamp
+
+
+def ingest_official(url, *, popular=False):
+    """Fetch one lead from its publisher and queue it; returns status, reason, release id."""
+    status, reason, release_id = 'rejected', None, None
+    try:
+        url = normalized_url(url)
+        source_id = source_for(url)
+        if not source_id:
+            raise ValueError('source not in official article registry')
+        with Session() as db:
+            source = db.execute(text("SELECT * FROM technology_sources WHERE id=:id AND (enabled=1 OR adapter='lead')"), {'id': source_id}).mappings().first()
+            duplicate = db.execute(text('SELECT id FROM technology_releases WHERE rtrim(canonical_url,\'/\')=:url LIMIT 1'), {'url': url.rstrip('/')}).scalar()
+        if not source:
+            raise ValueError('official source not enabled')
+        if duplicate:
+            return 'duplicate', None, duplicate
+        response = fetch_html(url)
+        if response.status_code != 200 or not response.body or source_for(response.final_url) != source_id:
+            raise ValueError('official article unavailable or redirected outside publisher')
+        final_url = normalized_url(response.final_url)
+        title, excerpt, date = (extract_paper(response.body) if source_id == 'research-papers'
+                                else extract_official(response.body, source_id))
+        kind = classify(title)
+        value = score(title, kind, date)
+        entry = Entry(sha256(final_url.encode()).hexdigest()[:24], title, final_url, excerpt, date, kind,
+                      max(value, 80) if popular else value)
+        with Session.begin() as db:
+            # A concurrent RSS poll may have already ingested this source URL.
+            existing = db.execute(text('SELECT id FROM technology_releases WHERE rtrim(canonical_url,\'/\')=:url LIMIT 1'), {'url': final_url.rstrip('/')}).scalar()
+            if existing:
+                return 'duplicate', None, existing
+            store_entries(db, dict(source), [entry], now())
+            release_id = db.execute(text('SELECT id FROM technology_releases WHERE canonical_url=:url LIMIT 1'), {'url': final_url}).scalar()
+            status = 'ingested' if release_id else 'duplicate'
+    except Exception as error:
+        reason = str(error)[:180] if isinstance(error, ValueError) else type(error).__name__
+    return status, reason, release_id
+
+
 def process_candidate(candidate_id):
     with Session.begin() as db:
         claimed = db.execute(text("UPDATE ai_discovery_candidates SET intake_status='processing',intake_updated_at=:stamp WHERE id=:id AND intake_status='pending'"), {'id': candidate_id, 'stamp': now()})
         if not claimed.rowcount:
             return 'already_claimed'
-        candidate = db.execute(text('SELECT * FROM ai_discovery_candidates WHERE id=:id'), {'id': candidate_id}).mappings().one()
-        candidate = dict(candidate)
-    status, reason, release_id = 'rejected', None, None
-    try:
-        url = normalized_url(candidate['source_url'])
-        source_id = source_for(url)
-        if not source_id:
-            raise ValueError('source not in official article registry')
-        with Session() as db:
-            source = db.execute(text('SELECT * FROM technology_sources WHERE id=:id AND enabled=1'), {'id': source_id}).mappings().first()
-            duplicate = db.execute(text('SELECT id FROM technology_releases WHERE rtrim(canonical_url,\'/\')=:url LIMIT 1'), {'url': url.rstrip('/')}).scalar()
-        if not source:
-            raise ValueError('official source not enabled')
-        if duplicate:
-            status, release_id = 'duplicate', duplicate
-        else:
-            response = fetch_html(url)
-            if response.status_code != 200 or not response.body or source_for(response.final_url) != source_id:
-                raise ValueError('official article unavailable or redirected outside publisher')
-            final_url = normalized_url(response.final_url)
-            title, excerpt, date = extract_official(response.body, source_id)
-            kind = classify(title)
-            entry = Entry(sha256(final_url.encode()).hexdigest()[:24], title, final_url, excerpt, date, kind, score(title, kind, date))
-            with Session.begin() as db:
-                # A concurrent RSS poll may have already ingested this source URL.
-                existing = db.execute(text('SELECT id FROM technology_releases WHERE rtrim(canonical_url,\'/\')=:url LIMIT 1'), {'url': final_url.rstrip('/')}).scalar()
-                if existing:
-                    status, release_id = 'duplicate', existing
-                else:
-                    store_entries(db, dict(source), [entry], now())
-                    release_id = db.execute(text('SELECT id FROM technology_releases WHERE canonical_url=:url LIMIT 1'), {'url': final_url}).scalar()
-                    status = 'ingested' if release_id else 'duplicate'
-    except Exception as error:
-        reason = str(error)[:180] if isinstance(error, ValueError) else type(error).__name__
+        url = db.execute(text('SELECT source_url FROM ai_discovery_candidates WHERE id=:id'), {'id': candidate_id}).scalar_one()
+    status, reason, release_id = ingest_official(url)
     with Session.begin() as db:
         db.execute(text('UPDATE ai_discovery_candidates SET intake_status=:status,intake_reason=:reason,intake_updated_at=:stamp,matched_release_id=:release WHERE id=:id'), {'status': status, 'reason': reason, 'stamp': now(), 'release': release_id, 'id': candidate_id})
     return status

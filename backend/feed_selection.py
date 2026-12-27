@@ -8,6 +8,9 @@ import re
 from collections import Counter
 from datetime import date
 
+from backend.content_quality import (ai_launch, bare_version, incomplete_card, lab_announcement,
+                                     low_value, promotional, security_story)
+
 
 ROLE_TOPICS = {
     'Software engineer': {'Backend & APIs', 'Frontend & Web', 'CI/CD & Developer tools', 'Security'},
@@ -83,6 +86,15 @@ def diverse_order(items: list[dict], value, *, technology_penalty: int = 9) -> l
     return ordered
 
 
+def story_quality(item: dict) -> int:
+    """Feed adjustment: promotion and thin cards sink, launches and discussed stories rise."""
+    title = item.get('title', '')
+    if promotional(title) or low_value(title):
+        return -60
+    return ((-15 if incomplete_card(item) or bare_version(title) else 0) + attention(item)
+            + (15 if ai_launch(item) else 6 if lab_announcement(item) else 0))
+
+
 def personal_feed(items: list[dict], preferences, today: date | None = None,
                   include_all: bool = False) -> list[dict]:
     """Rank the default interests, or rank all candidates for a temporary view filter."""
@@ -99,7 +111,7 @@ def personal_feed(items: list[dict], preferences, today: date | None = None,
         selected = [item for item in items if item['topic'] in role_topics] if role_topics else items
 
     def value(item):
-        return ((item.get('score') or 0) // 3 + freshness(item, today)
+        return ((item.get('score') or 0) // 3 + freshness(item, today) + story_quality(item)
                 + (38 if item['technology'] in follows else 0)
                 + (26 if item['topic'] in topics else 0))
 
@@ -107,6 +119,16 @@ def personal_feed(items: list[dict], preferences, today: date | None = None,
 
 
 def importance(item: dict) -> int:
+    """Severity describes risk, so a lab's own model launch needs a separate floor."""
+    tier = severity_tier(item)
+    if tier < 85 and ai_launch(item):
+        return 85
+    if tier < 70 and lab_announcement(item):
+        return 70
+    return tier
+
+
+def severity_tier(item: dict) -> int:
     """110 breaking, 85 high, 70/65 notable, 0 routine or unproven.
 
     A keyword alone cannot establish a widespread incident or active exploit.
@@ -145,7 +167,20 @@ BROAD_TECHNOLOGIES = frozenset({
     'Node.js', 'JavaScript', 'TypeScript', 'Kubernetes', 'Docker', 'containerd',
     'AWS', 'Google Cloud', 'Azure', 'Cloudflare', 'GitHub', 'PostgreSQL',
     'MySQL', 'Redis', 'OpenAI', 'Anthropic', 'React', '.NET', 'Go',
+    'Google DeepMind', 'Mistral', 'DeepSeek', 'xAI', 'Hugging Face', 'PyTorch',
 })
+
+
+def package_advisory(item: dict) -> bool:
+    """A library flaw mapped to an ecosystem, not to the named runtime itself."""
+    return item.get('source_id') == 'github-advisories' and not re.search(
+        r'(?<!\w)' + re.escape(item.get('technology', '')) + r'(?!\w)', item.get('title', ''), re.I)
+
+
+def attention(item: dict) -> int:
+    """Measured developer discussion of this exact story; zero when not observed."""
+    points = item.get('community_points') or 0
+    return 15 if points >= 500 else 10 if points >= 200 else 6 if points >= 80 else 0
 
 
 def editorial_score(item: dict, today: date | None = None) -> int:
@@ -165,10 +200,7 @@ def editorial_score(item: dict, today: date | None = None) -> int:
     tier = importance(item)
     impact = {110: 35, 85: 27, 70: 20, 65: 16}.get(tier, 0)
     technology = item.get('technology', '')
-    # Global package advisories are mapped by ecosystem (for example, a Go
-    # library is not necessarily a Go runtime vulnerability).
-    ecosystem_only = item.get('source_id') == 'github-advisories' and not re.search(
-        r'(?<!\w)' + re.escape(technology) + r'(?!\w)', item.get('title', ''), re.I)
+    ecosystem_only = package_advisory(item)
     if ecosystem_only:
         # An advisory for a package in an ecosystem is not a runtime-wide issue.
         impact = min(impact, 12)
@@ -182,7 +214,9 @@ def editorial_score(item: dict, today: date | None = None) -> int:
     verified = (analysis.get('verification') or {}).get('supported') is True
     rule = analysis.get('rule_version')
     evidence = 15 if verified or rule in ('official-status-v1', 'official-status-v2', 'editorial-evidence-v1') else 10 if analysis.get('evidence_quote') else 5
-    return impact + breadth + urgency + evidence + change
+    score = impact + breadth + urgency + evidence + change + attention(item)
+    # The publisher is the authority on its own launch, so no severity evidence is needed.
+    return min(100, max(score, 95 + attention(item)) if ai_launch(item) else score)
 
 
 def period_trending(items: list[dict], period: str, today: date | None = None, *, extended: bool = True) -> list[dict]:
@@ -192,7 +226,9 @@ def period_trending(items: list[dict], period: str, today: date | None = None, *
     candidates = []
     for item in items:
         tier = importance(item)
-        if tier < 65:
+        if tier < 65 and attention(item):
+            tier = 65  # Widely discussed by developers, though not a risk.
+        if tier < 65 or promotional(item.get('title', '')) or low_value(item.get('title', '')):
             continue
         # Bare version labels have no intelligible change for a top-news card.
         if metadata_only_release(item):
@@ -220,10 +256,8 @@ def period_trending(items: list[dict], period: str, today: date | None = None, *
                  for item in diverse_order([item for item, _ in older], lambda item: editorial_score(item, today),
                                            technology_penalty=18)]
     candidates = fresh + older
-    selected, seen_cves, seen_titles = [], set(), set()
+    unique, seen_cves, seen_titles = [], set(), set()
     for item, age in candidates:
-        if len(selected) >= (30 if extended else 10):
-            break
         if period == 'latest' and age >= days and item.get('source_id') == 'github-advisories' and editorial_score(item, today) < 70:
             continue
         title_key = re.sub(r'[^a-z0-9]+', ' ', item.get('title', '').casefold()).strip()
@@ -231,14 +265,40 @@ def period_trending(items: list[dict], period: str, today: date | None = None, *
             continue
         identifiers = {(item.get('technology'), cve.upper()) for cve in re.findall(
             r'\bCVE-\d{4}-\d{4,}\b', item.get('title', '') + ' ' + item.get('summary', ''), re.I)}
-        if identifiers & seen_cves:
-            seen_cves.update(identifiers)
-            continue
-        selected.append({**item, 'latest_fallback': True} if age >= days else item)
+        repeated = bool(identifiers & seen_cves)
         seen_cves.update(identifiers)
+        if repeated:
+            continue
+        unique.append({**item, 'latest_fallback': True} if age >= days else item)
         if title_key:
             seen_titles.add(title_key)
-    return selected
+    return balanced(unique, 30 if extended else 10)
+
+
+def balanced(items: list[dict], limit: int) -> list[dict]:
+    """Keep rank order, but move the overflow of one kind behind everything else.
+
+    Advisories arrive daily in bulk. Nothing is lost: on a quiet day the
+    overflow still fills the list.
+    """
+    chosen, overflow = [], []
+    technologies: Counter[str] = Counter()
+    security = packages = 0
+    for item in items:
+        if importance(item) != 110 and (
+                (package_advisory(item) and packages >= max(1, limit // 10))
+                or (security_story(item) and security >= limit * 2 // 5)
+                or (technologies[item['technology']] >= 4 and not ai_launch(item))
+                or (importance(item) < 85 and (incomplete_card(item) or bare_version(item.get('title', ''))))):
+            overflow.append(item)
+            continue
+        chosen.append(item)
+        technologies[item['technology']] += 1
+        security += security_story(item)
+        packages += package_advisory(item)
+        if len(chosen) >= limit:
+            break
+    return (chosen + overflow)[:limit]
 
 
 def trending_feed(items: list[dict], signals: list[str] | None = None, today: date | None = None) -> list[dict]:

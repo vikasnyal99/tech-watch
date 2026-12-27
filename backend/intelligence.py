@@ -1,11 +1,13 @@
 """Optional, evidence-bound AI draft analysis for the publication gate."""
 import json
 import os
+import re
+from difflib import SequenceMatcher
 from datetime import date
 
 import httpx
 
-from backend.briefing_copy import validate_briefing_copy
+from backend.briefing_copy import FIELD_LIMITS, validate_briefing_copy
 from backend.ai_budget import MODEL, MAX_SOURCE_CHARS, MAX_OUTPUT_TOKENS
 from backend.publication_policy import EDITORIAL_NOISE
 
@@ -81,6 +83,51 @@ class AnalysisError(ValueError):
         self.usage = usage or {}
 
 
+_QUOTE_VARIANTS = {**dict.fromkeys("'‘’`", "['‘’`]"), **dict.fromkeys('"“”', '["“”]'),
+                   **dict.fromkeys('-‐‑‒–—', '[-‐‑‒–—]')}
+
+
+def source_quote(quote: str, source_text: str) -> str:
+    """Return the source's own wording when a quote differs only in spacing or typography.
+
+    Every word and number must still match, in order; otherwise the quote is
+    returned unchanged and fails the exact-match checks.
+    """
+    quote = (quote or '').strip()
+    if not quote or quote in source_text:
+        return quote
+    pattern = r'\s+'.join(''.join(_QUOTE_VARIANTS.get(char, re.escape(char)) for char in word) for word in quote.split())
+    match = re.search(pattern, source_text)
+    return match.group(0) if match else quote
+
+
+def exact_passage(quote: str, source_text: str) -> str:
+    """Narrow a quote that skipped or altered a few words to its longest exact passage.
+
+    The result always appears word for word in the source and must cover most of
+    the quote, so an invented quote still fails the checks.
+    """
+    quote = source_quote(quote, source_text)
+    if quote and quote not in source_text:
+        words, tokens = quote.split(), list(re.finditer(r'\S+', source_text))
+        found = SequenceMatcher(None, words, [token.group(0) for token in tokens], autojunk=False).find_longest_match()
+        if found.size:
+            passage = source_text[tokens[found.b].start():tokens[found.b + found.size - 1].end()]
+            if len(passage) >= 45 and found.size * 2 > len(words):
+                quote = passage
+    if len(quote) > 350 and quote in source_text:
+        quote = quote[:350].rsplit(None, 1)[0]
+    return quote
+
+
+def complete_within(value: str, limit: int) -> str:
+    """Shorten by whole sentences or clauses only; otherwise leave it to fail."""
+    if len(value) <= limit:
+        return value
+    ends = [match.start() for match in re.finditer(r'(?:[.!?](?=\s)|;)', value) if 30 <= match.start() < limit]
+    return value[:ends[-1]].rstrip() + '.' if ends else value
+
+
 def analyze(source_title: str, source_text: str, source_url: str, *, repair_reason: str | None = None) -> dict | None:
     """Return a reviewable draft only if its principal evidence is in retained source text."""
     if not configured():
@@ -114,7 +161,8 @@ def analyze(source_title: str, source_text: str, source_url: str, *, repair_reas
                                                    'source_text': source_text,
                                                    'repair_instruction': (('The previous draft failed validation: ' + repair_reason +
                                                        '. Write a fresh draft. Copy each evidence quote exactly from source_text, '
-                                                       'and make every card field fit its stated limit.') if repair_reason else '')}, separators=(',', ':'))},
+                                                       'and make every card field fit its stated limit. Count the title: at most 7 words and 45 characters. '
+                                                       'Keep why_it_matters and next_action to one short sentence of at most 12 words each.') if repair_reason else '')}, separators=(',', ':'))},
         ],
         'text': {'format': {'type': 'json_schema', 'name': 'techwatch_brief_analysis',
                             'strict': True, 'schema': SCHEMA}},
@@ -127,10 +175,10 @@ def analyze(source_title: str, source_text: str, source_url: str, *, repair_reas
     if len(content) != 1:
         raise AnalysisError('AI analysis has no single structured result', usage)
     result = json.loads(content[0])
-    summary_quote = result['summary_evidence_quote'].strip()
+    summary_quote = result['summary_evidence_quote'] = exact_passage(result['summary_evidence_quote'], source_text)
     if not 45 <= len(summary_quote) <= 350 or summary_quote not in source_text:
         raise AnalysisError('AI summary evidence is absent from source', usage)
-    quote = result['evidence_quote'].strip()
+    quote = result['evidence_quote'] = source_quote(result['evidence_quote'], source_text)
     if not quote and result['severity'] in ('low', 'medium'):
         quote = summary_quote
         result['evidence_quote'] = quote
@@ -138,6 +186,8 @@ def analyze(source_title: str, source_text: str, source_url: str, *, repair_reas
         raise AnalysisError('AI severity evidence is absent from source', usage)
     if result['severity'] != 'unknown' and not quote:
         raise AnalysisError('AI severity has no source evidence', usage)
+    for field in ('why_it_matters', 'next_action'):
+        result[field] = complete_within(result[field], FIELD_LIMITS[field])
     copy = {field: result[field] for field in ('title', 'summary', 'why_it_matters', 'next_action')}
     errors = validate_briefing_copy(copy)
     if errors:
@@ -188,4 +238,6 @@ def verify(source_title: str, source_text: str, source_url: str,
     if len(content) != 1:
         raise AnalysisError('AI verification has no single structured result', usage)
     result = json.loads(content[0])
+    for key in ('title_quote', 'summary_quote', 'action_quote'):
+        result[key] = source_quote(result.get(key), source_text[:MAX_SOURCE_CHARS])
     return {**result, 'model': MODEL, '_usage': usage}

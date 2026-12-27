@@ -273,9 +273,12 @@ class BriefCard extends StatelessWidget {
       final typeLabel = kind.isEmpty
           ? 'Update'
           : '${kind[0].toUpperCase()}${kind.substring(1)}';
-      final artHeight = ((size.maxWidth - 12) / 2.5)
-          .clamp(82.0, (size.maxHeight * .30).clamp(82.0, 145.0))
-          .toDouble();
+      // On the shortest phones the words need the room more than the artwork.
+      final artHeight = size.maxHeight < 400
+          ? 60.0
+          : ((size.maxWidth - 12) / 2.5)
+                .clamp(82.0, (size.maxHeight * .30).clamp(82.0, 145.0))
+                .toDouble();
       final small = size.maxHeight < 470;
       return Container(
         padding: const EdgeInsets.all(6),
@@ -370,9 +373,13 @@ class BriefCard extends StatelessWidget {
                               ),
                               if (item['search_result'] == true) ...[
                                 const SizedBox(width: 5),
-                                const Text(
-                                  'Search result',
-                                  style: TextStyle(color: muted, fontSize: 10),
+                                Text(
+                                  item['result_label']?.toString() ??
+                                      'Search result',
+                                  style: const TextStyle(
+                                    color: muted,
+                                    fontSize: 10,
+                                  ),
                                 ),
                               ] else if (item['latest_fallback'] == true ||
                                   item['related_fallback'] == true) ...[

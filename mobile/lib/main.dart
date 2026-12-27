@@ -4,11 +4,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
+import 'reminder.dart';
 
 part 'brief_card.dart';
+part 'morning_brief.dart';
 
 const ink = Color(0xFF241813),
     muted = Color(0xFF6C6661),
@@ -30,6 +33,8 @@ const stackGroups = <String, List<String>>{
     '.NET',
     'Kotlin',
     'Swift',
+    'Bun',
+    'Deno',
   ],
   'Platforms & cloud': [
     'Kubernetes',
@@ -46,8 +51,22 @@ const stackGroups = <String, List<String>>{
     'Apache HTTP Server',
     'OpenSSL',
     'containerd',
+    'Vercel',
+    'Supabase',
   ],
-  'AI providers & APIs': ['OpenAI', 'Anthropic', 'AI models'],
+  'AI providers & APIs': [
+    'OpenAI',
+    'Anthropic',
+    'AI models',
+    'Mistral',
+    'DeepSeek',
+    'xAI',
+    'Hugging Face',
+    'NVIDIA',
+    'PyTorch',
+    'Ollama',
+    'Model Context Protocol',
+  ],
   'Frameworks & libraries': [
     'React',
     'Django',
@@ -66,7 +85,7 @@ const stackGroups = <String, List<String>>{
     'MongoDB',
     'Kafka',
   ],
-  'Developer tools': ['GitHub'],
+  'Developer tools': ['GitHub', 'Cursor'],
   'Observability': ['Grafana'],
 };
 
@@ -566,6 +585,12 @@ class _OnboardingState extends State<Onboarding> {
             as Map,
       );
       await widget.api.storage.setString('preferences', jsonEncode(value));
+      if (delivery == 'push') {
+        // Setup is complete either way; Settings can turn this on later.
+        try {
+          await BriefReminder.enable(widget.api.storage, 7);
+        } catch (_) {}
+      }
       widget.done(value);
     } catch (_) {
       if (mounted) {
@@ -1123,15 +1148,15 @@ class _OnboardingState extends State<Onboarding> {
               : Icons.radio_button_unchecked,
           color: clay,
         ),
-        title: const Text('Push alerts'),
+        title: const Text('Morning notification'),
         subtitle: const Text(
-          'Not available yet; your preference will be saved.',
+          'Your ranked brief, once a day at 7:00. Change it in Settings.',
         ),
       ),
       const Padding(
         padding: EdgeInsets.all(10),
         child: Text(
-          'Push notifications are not active yet. Alerts are available in the app.',
+          'Your phone will ask for permission. You can turn this off at any time.',
           style: TextStyle(color: muted, fontSize: 12),
         ),
       ),
@@ -1154,7 +1179,9 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
+  late final brief = BriefState(widget.api.storage);
+  bool briefOpen = false, briefReading = false, briefLoading = false;
   int destination = 0, section = 0, focus = 0;
   int feedRequest = 0;
   final sectionPositions = List<int>.filled(3, 0);
@@ -1184,13 +1211,61 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    BriefReminder.opened.addListener(openBrief);
     refresh();
     loadSaved();
     loadHealth();
+    loadBrief();
+    BriefReminder.restore(widget.api.storage);
+  }
+
+  Future<void> loadBrief() async {
+    if (briefLoading) return;
+    briefLoading = true;
+    await brief.load(widget.api);
+    briefLoading = false;
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // An app left open overnight shows the new edition in the morning.
+    if (state == AppLifecycleState.resumed && !briefReading && brief.expired) {
+      loadBrief();
+    }
+  }
+
+  void openBrief() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      destination = 0;
+      briefOpen = true;
+      briefReading = false;
+    });
+    if (brief.data == null || brief.expired) loadBrief();
+  }
+
+  void openBriefStory(Map<String, dynamic> story) {
+    openStories(brief.items, story, label: 'Morning Brief', reading: true);
+    brief.markRead(story);
+  }
+
+  /// Back returns from a story to the brief, then from the brief to Briefs.
+  void leaveBrief() {
+    if (briefReading) {
+      openBrief();
+    } else {
+      setState(() => briefOpen = false);
+      refresh();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    BriefReminder.opened.removeListener(openBrief);
     searchTimer?.cancel();
     searchController.dispose();
     super.dispose();
@@ -1206,6 +1281,7 @@ class _HomeState extends State<Home> {
     setState(() {
       loading = true;
       error = null;
+      briefReading = false;
     });
     try {
       final parameters = <String, List<String>>{
@@ -1397,18 +1473,30 @@ class _HomeState extends State<Home> {
     }
   }
 
-  void openSearchStory(Map<String, dynamic> story) {
-    final index = searchResults.indexOf(story);
+  void openSearchStory(Map<String, dynamic> story) =>
+      openStories(searchResults, story);
+
+  void openStories(
+    List<Map<String, dynamic>> stories,
+    Map<String, dynamic> story, {
+    String label = 'Search result',
+    bool reading = false,
+  }) {
+    final index = stories.indexWhere((item) => item['id'] == story['id']);
     ++feedRequest;
     setState(() {
       destination = 0;
+      briefOpen = false;
+      briefReading = reading;
       section = 1;
       stackView.clear();
       listMode = false;
       loading = false;
       error = null;
-      items = searchResults
-          .map((item) => {...item, 'search_result': true})
+      items = stories
+          .map(
+            (item) => {...item, 'search_result': true, 'result_label': label},
+          )
           .toList();
       focus = index < 0 ? 0 : index;
       sectionPositions[section] = focus;
@@ -1451,24 +1539,49 @@ class _HomeState extends State<Home> {
       focus = sectionPositions[value];
       items = [];
       loading = true;
+      briefReading = false;
     });
     refresh(reset: false);
   }
 
   void goDestination(int value) {
-    setState(() => destination = value);
+    final fromBrief = briefOpen || briefReading;
+    setState(() {
+      destination = value;
+      briefOpen = false;
+    });
+    if (value == 0 && fromBrief) refresh();
     if (value == 1) loadTrendingTechnologies();
     if (value == 2) loadHealth();
     if (value == 3) loadSaved();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => PopScope(
+    canPop: destination != 0 || !(briefOpen || briefReading),
+    onPopInvokedWithResult: (popped, _) {
+      if (!popped) leaveBrief();
+    },
+    child: screen(),
+  );
+
+  Widget screen() => Scaffold(
     body: SafeArea(
       child: Column(
         children: [
-          if (destination == 0) ...[
+          if (destination == 0 && briefOpen) ...[
             header(),
+            Expanded(
+              child: BriefPage(
+                brief: brief,
+                loading: briefLoading,
+                onOpen: openBriefStory,
+                onRetry: loadBrief,
+              ),
+            ),
+          ] else if (destination == 0) ...[
+            header(),
+            BriefStrip(brief: brief, reading: briefReading, onTap: openBrief),
             tabs(),
             controls(),
             Expanded(
@@ -1599,7 +1712,7 @@ class _HomeState extends State<Home> {
   }
 
   Widget header() => Container(
-    height: 74,
+    height: MediaQuery.sizeOf(context).height <= 650 ? 60 : 74,
     padding: const EdgeInsets.symmetric(horizontal: 17),
     child: Row(
       children: [
@@ -2015,6 +2128,7 @@ class _HomeState extends State<Home> {
       onPageChanged: (i) => setState(() {
         focus = i;
         sectionPositions[section] = i;
+        if (briefReading) brief.markRead(items[i]);
       }),
       itemBuilder: (i) => Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -2552,7 +2666,11 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Widget storyRow(Map<String, dynamic> item, VoidCallback tap) => InkWell(
+  Widget storyRow(
+    Map<String, dynamic> item,
+    VoidCallback tap, {
+    bool showDate = false,
+  }) => InkWell(
     onTap: tap,
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
@@ -2576,6 +2694,8 @@ class _HomeState extends State<Home> {
                       ? ' · Related news · ${(item['published_at']?.toString() ?? '').split('T').first}'
                       : item['latest_fallback'] == true
                       ? ' · Earlier · ${(item['published_at']?.toString() ?? '').split('T').first}'
+                      : showDate && item['published_at'] != null
+                      ? ' · ${item['published_at'].toString().split('T').first}'
                       : ''}',
                   style: const TextStyle(color: clay, fontSize: 12),
                 ),
@@ -2632,6 +2752,7 @@ class _HomeState extends State<Home> {
         style: TextStyle(color: muted, fontSize: 14, height: 1.4),
       ),
       const SizedBox(height: 18),
+      BriefEntry(brief: brief, onTap: openBrief),
       TextField(
         controller: searchController,
         onChanged: (value) => search(value),
@@ -3054,24 +3175,8 @@ class _HomeState extends State<Home> {
                     .map(
                       (item) => storyRow(
                         item,
-                        () => showDialog<void>(
-                          context: context,
-                          builder: (_) => AlertDialog(
-                            title: Text(item['title']?.toString() ?? ''),
-                            content: Text(item['summary']?.toString() ?? ''),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('Close'),
-                              ),
-                              if (item['source_url'] != null)
-                                TextButton(
-                                  onPressed: () => openSource(item),
-                                  child: const Text('Source'),
-                                ),
-                            ],
-                          ),
-                        ),
+                        () => openStories(saved, item, label: 'Saved'),
+                        showDate: true,
                       ),
                     )
                     .toList(),
@@ -3409,6 +3514,7 @@ class _SettingsState extends State<Settings> {
     if (confirmed != true) return;
     setState(() => deleting = true);
     try {
+      await BriefReminder.disable(widget.api.storage);
       await widget.api.deleteMyData();
       if (mounted) {
         Navigator.pop(context);
@@ -3476,10 +3582,9 @@ class _SettingsState extends State<Settings> {
             if (updated == true && mounted) setState(() {});
           },
         ),
-        ListTile(
-          leading: const Icon(Icons.notifications_none, color: clay),
-          title: const Text('Alerts'),
-          subtitle: const Text('In-app updates only. No device notifications.'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: ReminderPanel(storage: widget.api.storage),
         ),
         ListTile(
           leading: const Icon(Icons.monitor_heart_outlined, color: clay),

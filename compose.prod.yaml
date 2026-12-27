@@ -28,6 +28,7 @@ services:
       OFFLINE_MODE: ${OFFLINE_MODE:-0}
       AUTOMATED_PIPELINE: '1'
       EDITORIAL_ENFORCE_MIN_WORDS: ${EDITORIAL_ENFORCE_MIN_WORDS:-1}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
     networks:
       private: {}
       proxy:
@@ -58,6 +59,8 @@ services:
       BEDROCK_MODEL: ${BEDROCK_MODEL:-global.openai.gpt-6-luna}
       AI_ENABLED: ${AI_ENABLED:-0}
       AUTO_PUBLISH_ROUTINE: ${AUTO_PUBLISH_ROUTINE:-0}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      PUBLIC_SITE_URL: ${PUBLIC_SITE_URL:-https://techwatch.vediho.com}
     networks:
       - private
     depends_on:

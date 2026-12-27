@@ -17,7 +17,7 @@ Trending offers Latest, This week and This month via its top-left dropdown. Wher
 
 Explore has one keyword search and **Most covered technologies**. The up-to-eight technology tiles are ranked by the number of published stories matching the same title/summary/technology keyword search used when typed or tapped; ties sort alphabetically. Counts describe coverage across available published stories, not recent trends or user popularity. On 30 November the live check found Linux 15 and Python and Node.js 20 each; these are snapshots, not fixed counts. Technology matching includes mentions in other technologies' stories. See `backend/main.py` (`/v1/explore`, `/v1/search`), `web/app.js`, and `mobile/lib/main.dart`.
 
-The user wanted compact onboarding: role defaults to software engineer; defaults for topics/stack/alerts are implemented in source and remain editable. Push delivery is **not implemented**; the UI labels it unavailable. Do not imply preferences alone provide notifications. Inspect current onboarding defaults in code before changing them.
+The user wanted compact onboarding: role defaults to software engineer; defaults for topics/stack/alerts are implemented in source and remain editable. Morning notifications exist since 28 December 2026 (see that entry); they are off until a reader turns them on for a device. Inspect current onboarding defaults in code before changing them.
 
 ## News engine and AI
 
@@ -155,6 +155,28 @@ Google's blog feed leaks CMS objects into article text, including a memory addre
 Three checks now run in ingestion, before storage or AI: `rss_source.clean` removes the leaked blocks; `auto_pipeline.same_story_text` skips versions that differ only by known noise (punctuation and version bounds still count as changes); and `engine.MAX_AI_REVISIONS_PER_DAY` stops a story after three AI-processed revisions in 24 hours. A fourth genuine edit within a day is therefore delayed until a later feed change, including for security stories; the published version stays live. Provider incidents use a separate path and are unaffected.
 
 Deployed via SSM `e29f0150-9f3e-4163-82b7-38d10550ddb2`. Replaying the stored revisions through the new check kept one of 216 and one of 127. All 146 local backend tests passed. Rollback files: `/opt/techwatch-backups/20261226-pipeline-fixes/before-repeat-fix.tgz`. Old duplicate revisions were not deleted.
+
+## 26 December: per-client request limits
+
+`backend/rate_limit.py` limits each client address (IPv6 by /64) with a burst allowance and steady refill: feed 60 then 1/s, writes 60 then 2/s, other API reads 120 then 5/s, pages and assets 300 then 10/s. Excess requests get HTTP 429 with `Retry-After`. The address is the last `X-Forwarded-For` entry, trusted only from an internal peer; the shared Caddy has no `trusted_proxies`, so it replaces caller-supplied values. If a CDN or second proxy is added in front, revisit this or all visitors will share one limit. State is in memory for the single API process and resets on restart. This does not stop a distributed flood.
+
+Deployed via SSM `8b7cacb8-36e7-4513-b654-a88d7dc28c60`. Live check: a write burst was limited, faked addresses did not avoid it, other request types and a second address still worked, and access recovered within seconds. All 151 local backend tests passed. Rollback image: `techwatch-app:rollback-before-rate-limit`. The clients show their existing generic error on 429.
+
+## 28 December: release fixes, wider AI coverage, Morning Brief and notifications
+
+Live on `https://techwatch.vediho.com`. Committed with the request-limit change to `claude/pipeline-discovery-fixes-20261226`.
+
+**Release fixes.** The web Saved page works again. Saved stories follow a publisher's edit to the current version. Preference and bookmark saves are single upserts, so fast taps no longer return 500. Error texts are written for readers. Page bodies are no longer stored in `source_fetches` (nothing read them; they had grown the database to 14 GB).
+
+**Backups were failing.** The daily backup wrote to memory-backed `/tmp` and ran out of space; the last good dump is 2 December, and S3 expires dumps after 30 days. `deploy/backup.sh` now writes to `/var/tmp`. Clearing old bodies (`prune_fetch_history`, older than 14 days, bodies only) is **held on the server**: the live `worker.py` sets `next_prune = float("inf")`. Restore the repository's `next_prune = 0.0` only after a new dump is confirmed in S3, then reclaim space with `VACUUM FULL source_fetches` once it is small (brief lock).
+
+**Sources and ranking.** 19 official sources were added (see `rss_source.py`), mostly AI labs and open-model projects. `content_quality.py` holds the shared rules for launches, promotion, low-value posts and weak cards. A lab's own model launch ranks at least 95 in Trending. `balanced()` moves surplus security and package advisories behind other stories. `community.py` reads Hacker News only to spot topics and measure discussion; every fact still comes from the original publisher. An unchanged index page is skipped, so after improving a parser add a migration that clears `last_hash` (see `016`). `intelligence.py` narrows a slightly altered quote to its exact source passage and shortens over-long secondary fields; invented quotes still fail. Not covered: Meta AI blog and Qwen (unreadable automatically); x.ai/news is blocked, so its release notes are used.
+
+**Morning Brief.** `GET /v1/brief?tz=&offset=` returns up to 10 stories, AI first, for the reader's local day starting 06:00. `morning_brief.py` selects without AI calls and stores each edition in `morning_briefs`, so the list does not change while being read and stories are not repeated for three days. Quiet days give fewer stories. Read marks are kept on the device.
+
+**Notifications.** Web Push (`push.py`, `web/sw.js`) sends one brief a day at the chosen local hour, plus optional alerts for lab launches and critical incidents (at most two a day, not 22:00 to 07:00). Keys are `VAPID_PRIVATE_KEY` and `VAPID_PUBLIC_KEY` in the server `.env`; replacing them invalidates every subscription. Only known browser push hosts are contacted. iPhone readers must add the site to the Home Screen first. Android uses a reminder scheduled on the device (`mobile/lib/reminder.dart`); launch alerts there need a Firebase project. `flutter_local_notifications` is pinned to 22.0.0 because 23 needs Android SDK 37.
+
+**Checks.** All backend and web tests and 32 Flutter tests passed. Concurrent saves were repeated on PostgreSQL 16. A real Chrome subscription on production received a real notification. Live `intelligence.py`, `ai_budget.py`, `ai_discovery.py` and `compose.prod.yaml` still differ from the repository (no Bedrock code): patch the live copies, do not overwrite them. Rollback images are tagged `techwatch-app:rollback-20261228-*`, with replaced files under `/opt/techwatch-backups/20261228-*`.
 
 ## First actions in a new conversation
 

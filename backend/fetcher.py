@@ -21,7 +21,10 @@ ALLOWED_HOSTS = {'www.python.org', 'kubernetes.io', 'github.blog', 'blog.github.
                  'status.hashicorp.com', 'status.claude.com', 'health.aws.amazon.com',
                  'status.cloud.google.com', 'azure.status.microsoft',
                  'status.grafana.com', 'status.digitalocean.com', 'nginx.org', 'httpd.apache.org',
-                 'cdn.kernel.org'}
+                 'cdn.kernel.org', 'mistral.ai', 'api-docs.deepseek.com', 'docs.x.ai', 'docs.grok.com', 'huggingface.co',
+                 'developer.nvidia.com', 'developers.googleblog.com', 'blog.modelcontextprotocol.io', 'cursor.com',
+                 'ollama.com', 'pytorch.org', 'engineering.fb.com', 'vercel.com', 'supabase.com', 'bun.sh', 'bun.com',
+                 'deno.com', 'arxiv.org', 'eprint.iacr.org', 'hacker-news.firebaseio.com'}
 MAX_BYTES = 2_000_000
 
 

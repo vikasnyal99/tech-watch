@@ -10,3 +10,5 @@ feedparser>=6.0,<7
 soupsieve>=4.0.1,<5
 
 boto3>=1.40,<2
+pywebpush>=2,<3
+tzdata

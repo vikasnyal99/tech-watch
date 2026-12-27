@@ -1289,7 +1289,7 @@ def test_ai_page_focus_and_source_classification():
     assert not developer_ai_relevant('Laravel v11.57.2', 'Credits to OpenAI for research.', 'Laravel')
     assert not developer_ai_relevant('Google Cloud named a Gartner Leader', 'AI developer tools', 'Google Cloud')
     assert classify('Python security update') == 'security'
-    assert source_for('https://claude.com/resources/articles/introducing-claude-ship') == 'anthropic-news'
+    assert source_for('https://claude.com/resources/articles/introducing-claude-ship') == 'claude-articles'
     assert source_for('https://cloud.google.com/blog/products/ai-machine-learning/model') == 'gcp-blog'
     assert source_for('https://evil.example/blog/products/ai-machine-learning/model') is None
 
