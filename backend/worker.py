@@ -15,7 +15,7 @@ from backend.db import migrate
 from backend.engine import (run_once, schedule_due, schedule_ai_backfill, schedule_verify_existing,
                             publish_existing_routine_ai, publish_existing_verified_ai,
                             seed_source, seed_rss_sources, seed_lead_sources, sync_service_incidents,
-                            expire_pipeline_drafts, prune_fetch_history, published_items, recover_recent_rust_release_announcements, recover_recent_ai_developer_updates)
+                            expire_pipeline_drafts, prune_history, published_items, recover_recent_rust_release_announcements, recover_recent_ai_developer_updates)
 
 
 def sync_recent_significant_outages():
@@ -102,10 +102,10 @@ def main():
                 next_push = time.monotonic() + 60
             if time.monotonic() >= next_prune:
                 try:
-                    more = prune_fetch_history() >= 500
+                    more = prune_history() >= 5000
                 except Exception as error:
                     more = False
-                    print(f'Fetch history cleanup failed: {type(error).__name__}', flush=True)
+                    print(f'History cleanup failed: {type(error).__name__}', flush=True)
                 next_prune = time.monotonic() + (30 if more else 3600)
             if time.monotonic() >= next_housekeeping:
                 try:

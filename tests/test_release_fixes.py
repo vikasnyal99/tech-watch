@@ -269,3 +269,71 @@ def test_shared_story_page_has_a_safe_preview_and_opens_the_app():
         assert f'/story/{new}"' in c.get(f'/story/{old}').text
         missing = c.get('/story/unknown')
         assert missing.status_code == 404 and '/assets/app.js' in missing.text
+
+
+def test_old_history_is_deleted_but_story_jobs_and_oversized_pages_stay():
+    with TestClient(app):
+        def ago(days):
+            return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='seconds')
+        tag = uuid.uuid4().hex
+        jobs = {'old-poll': ('fetch-index', 'succeeded', 20), 'old-article': ('fetch-article', 'cancelled', 20),
+                'new-poll': ('fetch-index', 'succeeded', 1), 'waiting': ('fetch-article', 'pending', 20),
+                'failed': ('fetch-article', 'failed', 20), 'story': ('generate-rss-brief', 'succeeded', 20),
+                'ai': ('analyze-brief', 'succeeded', 20), 'check': ('verify-brief', 'succeeded', 20)}
+        fetches = {'old': (20, None), 'new': (1, None), 'big': (20, eng.OVERSIZED), 'big-old': (40, eng.OVERSIZED)}
+        with Session.begin() as db:
+            for name, (kind, status, days) in jobs.items():
+                db.execute(text("INSERT INTO processing_jobs (id,kind,payload,status,available_at,idempotency_key,created_at,updated_at) "
+                                "VALUES (:id,:kind,'{}',:status,:at,:id,:at,:at)"),
+                           {'id': f'{tag}:{name}', 'kind': kind, 'status': status, 'at': ago(days)})
+            for name, (days, error) in fetches.items():
+                db.execute(text("INSERT INTO source_fetches (id,source_id,url,fetched_at,error) VALUES (:id,'openai-news','u',:at,:error)"),
+                           {'id': f'{tag}:{name}', 'at': ago(days), 'error': error})
+        eng.prune_history()
+        with Session() as db:
+            left = {table: {x.split(':')[1] for x in db.execute(text(f"SELECT id FROM {table} WHERE id LIKE '{tag}%'")).scalars()}
+                    for table in ('processing_jobs', 'source_fetches')}
+            db.execute(text("DELETE FROM processing_jobs WHERE id LIKE :tag"), {'tag': tag + '%'})
+            db.commit()
+        assert left['processing_jobs'] == {'new-poll', 'waiting', 'failed', 'story', 'ai', 'check'}
+        assert left['source_fetches'] == {'new', 'big'}
+
+
+def test_a_feed_that_only_changes_its_own_timestamp_does_not_refetch_articles(monkeypatch):
+    def feed(built, title):
+        days = {'Fresh': 1, 'Older': 60}
+        return (f'<rss><channel><lastBuildDate>{built}</lastBuildDate>' + ''.join(
+            f'<item><title>{title if name == "Fresh" else name} security release for Node.js</title><link>https://nodejs.org/en/blog/vulnerability/{name.lower()}</link>'
+            f'<pubDate>{(datetime.now(timezone.utc) - timedelta(days=age)).strftime("%a, %d %b %Y 00:00:00 GMT")}</pubDate>'
+            f'<description>{"Details of the security release. " * 5}</description></item>' for name, age in days.items()) + '</channel></rss>')
+    clock = {'now': '2026-12-28T10:05:00+00:00'}
+    monkeypatch.setattr(eng, 'now', lambda: clock['now'])
+    page = {}
+    monkeypatch.setattr(eng, 'get_html', lambda *a, **k: (page['body'], 200, None, None))
+    with TestClient(app):
+        def queued(built, title='Fresh', at=None):
+            clock['now'] = at or clock['now']
+            page['body'] = feed(built, title)
+            with Session() as db:
+                before = db.execute(text("SELECT count(*) FROM processing_jobs WHERE kind='fetch-article'")).scalar()
+            eng.process_rss_index({'id': 'x'}, eng.source_record('node-security'))
+            with Session() as db:
+                return db.execute(text("SELECT count(*) FROM processing_jobs WHERE kind='fetch-article'")).scalar() - before
+        assert queued('one') == 2
+        assert queued('two') == 0
+        assert queued('three', title='Edited') == 1
+        assert queued('four', title='Edited', at='2026-12-28T11:05:00+00:00') == 1
+        assert queued('five', title='Edited', at='2026-12-29T11:05:00+00:00') == 2
+
+
+def test_quiet_sources_are_hourly_and_security_and_ai_stay_fast():
+    from backend.rss_source import HOURLY_SOURCES, SOURCES
+    assert HOURLY_SOURCES <= {s[0] for s in SOURCES}
+    assert not [s for s in SOURCES if s[0] in HOURLY_SOURCES and s[3] == 'AI models & APIs' and s[0] != 'meta-engineering']
+    listed = set(re.findall(r"'([a-z0-9-]+)'", Path('migrations/018_hourly_quiet_sources.sql').read_text()))
+    assert listed == HOURLY_SOURCES
+    with TestClient(app), Session() as db:
+        every = dict(db.execute(text('SELECT id,interval_seconds FROM technology_sources')).all())
+        assert {every[x] for x in HOURLY_SOURCES} == {3600}
+        assert every['node-security'] == every['github-advisories'] == 600
+        assert every['openai-news'] == every['anthropic-news'] == every['openssl-releases'] == 1800

@@ -19,7 +19,7 @@ from backend.publication_policy import routine_auto_publishable, needs_second_ch
 from backend.publication_policy import RISK_WORDS
 from backend.fetcher import ResponseTooLarge, fetch_html
 from backend.python_source import discover_releases, parse_release
-from backend.rss_source import (SOURCES, ENTRY_HOSTS, DISABLED_BY_DEFAULT, SOURCE_ADAPTERS,
+from backend.rss_source import (SOURCES, HOURLY_SOURCES, ENTRY_HOSTS, DISABLED_BY_DEFAULT, SOURCE_ADAPTERS,
                                 ARTICLE_FEEDS, FRESH_ARTICLES_ONLY, RELEASE_FEEDS, VERSION_FILTERS, Entry, parse_feed, score as source_score)
 from backend.special_sources import (parse_anthropic_news, parse_deepseek_updates, parse_xai_release_notes, article_excerpt,
                                      parse_github_advisories, parse_kernel_releases, kernel_changelog_excerpt,
@@ -241,7 +241,7 @@ def seed_rss_sources():
     stamp = now()
     with Session.begin() as db:
         for source_id, technology, url, _topic in SOURCES:
-            interval = 600 if source_id in {'aws-security', 'node-security', 'github-advisories', 'nginx-security', 'apache-httpd-security', 'containerd-advisories', 'docker-engine-advisories'} else 1800
+            interval = 600 if source_id in {'aws-security', 'node-security', 'github-advisories', 'nginx-security', 'apache-httpd-security', 'containerd-advisories', 'docker-engine-advisories'} else 3600 if source_id in HOURLY_SOURCES else 1800
             db.execute(text('INSERT INTO technology_sources (id,technology,url,adapter,enabled,interval_seconds,next_due_at,created_at,updated_at) '
                             'VALUES (:id,:technology,:url,:adapter,:enabled,:interval,:due,:stamp,:stamp) ON CONFLICT(id) DO NOTHING'),
                        {'id': source_id, 'technology': technology, 'url': url,
@@ -618,6 +618,25 @@ def prune_fetch_history(*, limit: int = 500, keep_days: int = 14) -> int:
                           {'cutoff': cutoff, 'limit': limit}).rowcount
 
 
+def prune_history(*, limit: int = 5000, keep_days: int = 14) -> int:
+    """Delete old fetch log rows and finished fetch jobs, in batches.
+
+    Jobs that write, analyze or verify a story stay: their keys stop the same
+    story from being processed, and paid for, twice.
+    """
+    def before(days):
+        return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec='seconds')
+    with Session.begin() as db:
+        # An oversized page is remembered for 30 days (see process_rss_index).
+        fetches = db.execute(text('DELETE FROM source_fetches WHERE id IN (SELECT id FROM source_fetches WHERE fetched_at<:cutoff '
+                                  'AND (error IS NULL OR error<>:oversized OR fetched_at<:month) LIMIT :limit)'),
+                             {'cutoff': before(keep_days), 'month': before(31), 'oversized': OVERSIZED, 'limit': limit}).rowcount
+        jobs = db.execute(text("DELETE FROM processing_jobs WHERE id IN (SELECT id FROM processing_jobs WHERE status IN ('succeeded','cancelled') "
+                               "AND kind IN ('fetch-index','fetch-article','fetch-release') AND updated_at<:cutoff LIMIT :limit)"),
+                          {'cutoff': before(keep_days), 'limit': limit}).rowcount
+    return max(fetches, jobs)
+
+
 def process_index(job: dict):
     source = source_record(job['payload']['source_id'])
     if source['adapter'] in ('rss', 'news_html', 'ghsa', 'nginx_news', 'apache_security'):
@@ -707,8 +726,12 @@ def process_rss_index(job: dict, source: dict):
         db.execute(text('UPDATE technology_sources SET etag=:etag,last_modified=:modified,last_hash=:digest,last_error=NULL,updated_at=:stamp WHERE id=:id'),
                    {'etag': etag, 'modified': modified, 'digest': digest, 'stamp': stamp, 'id': source['id']})
         if source['id'] in ARTICLE_FEEDS:
-            # Every feed change re-queues its entries; do not download an
-            # oversized page again for a month.
+            # Some feeds stamp the current time on every response, so a changed feed
+            # says little about its entries. A new or edited entry is fetched at once;
+            # an unchanged one again after an hour (a day once it is a week old), which
+            # still finds edits made only on the article page.
+            week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).date().isoformat()
+            # Do not download an oversized page again for a month.
             cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec='seconds')
             oversized = {row[0] for row in db.execute(text(
                 'SELECT url FROM source_fetches WHERE source_id=:source AND error=:error AND fetched_at>=:cutoff'),
@@ -726,11 +749,13 @@ def process_rss_index(job: dict, source: dict):
                         age = -1
                     if age < 0 or age > 7:
                         continue
+                old = bool(entry.published_at) and entry.published_at[:10] < week_ago
+                version = sha256(f'{entry.title}\n{entry.excerpt}\n{entry.published_at}'.encode()).hexdigest()[:16]
                 enqueue(db, 'fetch-article', {'source_id': source['id'], 'title': entry.title,
                                                'url': entry.url, 'published_at': entry.published_at,
                                                'kind': entry.kind, 'score': entry.score,
                                                'urgent': bool(RISK_WORDS.search(entry.title))},
-                        f"article:{source['id']}:{entry.key}:{digest}")
+                        f"article:{source['id']}:{entry.key}:{version}:{stamp[:10 if old else 13]}")
         else:
             store_entries(db, source, entries, stamp)
 

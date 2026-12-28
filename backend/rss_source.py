@@ -109,6 +109,13 @@ VERSION_FILTERS = {'github-mcp-releases': r'v?\d+\.\d+\.\d+', 'nvidia-openshell-
 
 # This endpoint alternates between valid responses and TLS handshake failures here.
 DISABLED_BY_DEFAULT = {'docker-blog'}
+# At most about a dozen stories a month each: checked hourly. Security, AI and
+# busier sources keep their faster schedule. Existing rows: migration 018.
+HOURLY_SOURCES = {'akamai-blog', 'angular-blog', 'azure-blog', 'bun-blog', 'deno-blog', 'django-news', 'dotnet-blog',
+                  'elasticsearch-releases', 'go-blog', 'grafana-blog', 'hashicorp-blog', 'kafka-blog', 'kubernetes-blog',
+                  'laravel-releases', 'meta-engineering', 'mongodb-updates', 'mysql-tags', 'nextjs-blog', 'php-news',
+                  'python-blog', 'react-releases', 'ruby-news', 'rust-blog', 'supabase-blog', 'swift-blog',
+                  'terraform-releases', 'typescript-blog', 'vue-releases'}
 
 
 @dataclass(frozen=True)
