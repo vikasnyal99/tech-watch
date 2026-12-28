@@ -683,6 +683,41 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+  for (final height in [380.0, 440.0, 600.0]) {
+    testWidgets('artwork is the same size for every story at $height', (
+      tester,
+    ) async {
+      final sizes = <Size>{};
+      for (final (type, words) in [('release', 5), ('security', 90)]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 360,
+                height: height,
+                child: BriefCard(
+                  item: {
+                    'id': '$type$words',
+                    'title': 'Developer update',
+                    'summary': 'word ' * words,
+                    'technology': 'Other',
+                    'type': type,
+                  },
+                  saved: false,
+                  onSave: () {},
+                  onShare: () {},
+                  onSource: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        sizes.add(tester.getSize(find.byType(Image).first));
+      }
+      expect(sizes, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+  }
   testWidgets('older trending fallback displays its date', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
