@@ -337,3 +337,30 @@ def test_quiet_sources_are_hourly_and_security_and_ai_stay_fast():
         assert {every[x] for x in HOURLY_SOURCES} == {3600}
         assert every['node-security'] == every['github-advisories'] == 600
         assert every['openai-news'] == every['anthropic-news'] == every['openssl-releases'] == 1800
+
+
+def test_card_text_is_shown_without_markdown_but_stored_exactly():
+    from backend.briefing_copy import plain_text
+    cases = {
+        'Fixed in 1.38.8. ### Summary There is an **arbitrary file write** in `isomorphic-git` (on `v1.38.7`).':
+            'Fixed in 1.38.8. There is an arbitrary file write in isomorphic-git (on v1.38.7).',
+        '## Impact `MPP.verify/2` matched on `token`/`to`.': 'MPP.verify/2 matched on token/to.',
+        'Done. ### Summary When it hands a **host-realm `Promise`** over.': 'Done. When it hands a host-realm Promise over.',
+        'Fixed. > **Who should care:** This is rare.': 'Fixed. Who should care: This is rare.',
+        '> [!WARNING] Update now. See [the guide](https://example.com/a).': 'Update now. See the guide.',
+        '### Root cause The parser fails.': 'Root cause The parser fails.',
+        '### Impact of the flaw is high.': 'Impact of the flaw is high.',
+    }
+    for source, shown in cases.items():
+        assert plain_text(source) == shown
+    for same in ('Affected versions: > 1.2.0, <= 1.4.*. Uses __init__ and *args.', 'C# 14 and F# add support; issue #123 is closed.',
+                 'Values [a, b] and 2 ** 3 ** 2 are kept.', 'An unmatched ` stays.', '', None):
+        assert plain_text(same) == same
+    assert plain_text('Matches `src/**/*.ts` and `a[0]`.') == 'Matches src/**/*.ts and a[0].'
+    with TestClient(app) as c:
+        raw = 'Fix for `kubectl`'
+        ident, _ = brief(title=raw)
+        assert c.get(f'/v1/events/{ident}').json()['title'] == 'Fix for kubectl'
+        assert next(x for x in eng.published_items() if x['id'] == ident)['title'] == 'Fix for kubectl'
+        with Session() as db:
+            assert db.execute(text('SELECT title FROM tech_briefs WHERE id=:id'), {'id': ident}).scalar() == raw

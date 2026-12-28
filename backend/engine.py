@@ -11,7 +11,7 @@ import re
 import httpx
 from sqlalchemy import bindparam, text
 from backend.db import Session, engine
-from backend.briefing_copy import (MAX_TITLE_WORDS, MIN_SUMMARY_WORDS, enforce_summary_word_minimum,
+from backend.briefing_copy import (MAX_TITLE_WORDS, MIN_SUMMARY_WORDS, enforce_summary_word_minimum, plain_text,
                                    summary_word_count, validate_briefing_copy)
 from backend.intelligence import analyze, verify, configured as intelligence_configured, eligible as intelligence_eligible, AnalysisError
 from backend.ai_budget import PROMPT_VERSION, VERIFY_VERSION, BudgetUnavailable, key_rejected, reserve as reserve_ai, settle as settle_ai
@@ -1360,8 +1360,8 @@ BRIEF_ITEM_SQL = ("SELECT b.*,r.technology,r.version,r.release_type,r.published_
 
 
 def brief_item(x: dict) -> dict:
-    return {'id': x['id'], 'release_id': x['release_id'], 'type': x['release_type'], 'technology': x['technology'], 'source_id': x['source_id'], 'title': x['title'],
-            'summary': x['summary'], 'why_it_matters': x['why_it_matters'], 'next_action': x['next_action'],
+    return {'id': x['id'], 'release_id': x['release_id'], 'type': x['release_type'], 'technology': x['technology'], 'source_id': x['source_id'], 'title': plain_text(x['title']),
+            'summary': plain_text(x['summary']), 'why_it_matters': plain_text(x['why_it_matters']), 'next_action': plain_text(x['next_action']),
             'source_label': x['source_label'], 'source_url': x['source_url'], 'fictional': bool(x['fictional']),
             'topic': ('Security' if x['release_type'] == 'security' else
                       'Reliability & observability' if x['source_id'].startswith('status:') else
@@ -1417,8 +1417,8 @@ def event_detail(brief_id: str):
                                      'FROM release_facts WHERE revision_id=:id ORDER BY id'),
                                 {'id': brief['revision_id']}))
         return {'id': brief['id'], 'technology': brief['technology'], 'version': None if brief['version'].startswith('rss-') else brief['version'],
-                'type': brief['release_type'], 'title': brief['title'], 'summary': brief['summary'],
-                'why_it_matters': brief['why_it_matters'], 'next_action': brief['next_action'],
+                'type': brief['release_type'], 'title': plain_text(brief['title']), 'summary': plain_text(brief['summary']),
+                'why_it_matters': plain_text(brief['why_it_matters']), 'next_action': plain_text(brief['next_action']),
                 'source_label': brief['source_label'], 'source_url': brief['source_url'],
                 'fictional': bool(brief['fictional']), 'published_at': brief['published_at'],
                 'status': brief['status'], 'facts': facts}

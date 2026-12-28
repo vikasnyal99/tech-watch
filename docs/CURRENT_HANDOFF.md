@@ -21,6 +21,8 @@ The user wanted compact onboarding: role defaults to software engineer; defaults
 
 ## News engine and AI
 
+Card presentation, 28 December. `20261228-images`: web card artwork height depends only on the screen (`vertical-feed.css`), as Flutter already did. `20261228-plaintext`: `plain_text` in `backend/briefing_copy.py` removes Markdown symbols when cards are sent to readers; stored copy stays exact because the evidence checks compare it with the source.
+
 Data reduction, 28 December. Deployed as `20261228-quiet`: 28 quiet sources are polled hourly (`HOURLY_SOURCES`, migration 018; security stays at 10 minutes, AI and busier sources at 30), and an unchanged feed entry is fetched again only hourly, or daily once a week old. The Node.js feed stamps the current time on every response, which had caused 13 article downloads every 10 minutes. `prune_history` (live as `20261228-history`, run by the worker) deletes fetch log rows and finished fetch jobs after 14 days. Story, AI and verification jobs are never deleted: their keys prevent repeat processing. The same day about 190,000 old rows were deleted from each of `source_fetches` and `processing_jobs`, plus 2,643 unused repeated revisions (new ones stopped on 26 December through `same_story_text`), and `VACUUM FULL` took the database from 15.1 GB to 5.0 GB. What remains is mostly page copies from the last 14 days before storage stopped; they expire by about 11 January, after which one more `VACUUM FULL source_fetches` (about 2.5 minutes with the worker stopped; ask first) would bring it well under 1 GB.
 
 Page-copy clearing was enabled on 28 December (`20261228-prune`) after a 9.3 GB backup succeeded (not test-restored), then replaced the same day by the row cleanup above.

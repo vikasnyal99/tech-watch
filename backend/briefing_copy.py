@@ -61,3 +61,31 @@ def validate_briefing_copy(item: dict, *, allow_short_sample: bool = False) -> l
         if total > TOTAL_LIMIT:
             errors.append(f'briefing copy exceeds {TOTAL_LIMIT} characters total')
     return errors
+
+
+SECTION_LABELS = r'(?:Summary|Impact|Details?|Description|Overview|Background|Vulnerability Details?)'
+
+
+def plain_text(value: str | None) -> str | None:
+    """Card text without Markdown symbols, for display only.
+
+    Stored copy keeps the publisher's exact text, which the evidence checks
+    compare against. Version bounds such as "> 1.2" and names such as
+    __init__ or *args are content, so only unambiguous markup is removed.
+    """
+    if not value or not re.search(r'[`#\[]|\*\*', value):
+        return value
+    # Code is set aside first: symbols inside it belong to the code.
+    code: list[str] = []
+    def keep(match):
+        code.append(match.group(2).strip())
+        return f'\0{len(code) - 1}\0'
+    result = re.sub(r'(`+)([^`]+)\1', keep, value)
+    result = re.sub(rf'(?:^|(?<=\s))#{{1,6}}\s+{SECTION_LABELS}:?(?=\s+[A-Z\0*])', '', result)
+    result = re.sub(r'(?:^|(?<=\s))#{1,6}\s+(?=[A-Za-z\0*])', '', result)
+    result = re.sub(r'(?:^|(?<=\s))>\s+(?=\*\*|\[!)', '', result)
+    result = re.sub(r'\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]', '', result)
+    result = re.sub(r'!?\[([^\]]+)\]\(https?://[^)\s]+\)', r'\1', result)
+    result = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'\1', result)
+    result = re.sub(r'\0(\d+)\0', lambda match: code[int(match.group(1))], result)
+    return re.sub(r'\s+', ' ', result).strip()
